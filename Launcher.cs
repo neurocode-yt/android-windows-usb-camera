@@ -22,7 +22,7 @@ internal static class Launcher
             if (!File.Exists(pythonw) || !HasDependencies(pythonw)) continue;
             try
             {
-                Process.Start(new ProcessStartInfo(pythonw, "\"" + script + "\"")
+                Process.Start(new ProcessStartInfo(pythonw, "-B \"" + script + "\"")
                 {
                     WorkingDirectory = folder,
                     UseShellExecute = false,
