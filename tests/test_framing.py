@@ -5,14 +5,21 @@ from reno_camera import CAMERA, NATIVE, VirtualCamera
 
 
 class FramingTests(unittest.TestCase):
-    def test_portrait_keeps_a_full_height_image_after_turning(self):
-        canvas = Rect(0, 0, 1080, 1920)
-        upright = Framing().for_shape("portrait")
-        inverted = upright.turn_in("portrait", 1)
-        self.assertEqual((upright.quarter_turns, inverted.quarter_turns), (1, 3))
-        self.assertEqual(upright.source_rect(canvas), canvas)
-        self.assertEqual(inverted.source_rect(canvas), canvas)
-        self.assertEqual(Framing().turn_in("square", 1).quarter_turns, 1)
+    def test_all_four_turns_keep_the_rotated_aspect_and_match_the_next_frame(self):
+        landscape = Rect(0, 0, 1920, 1080)
+        portrait = Rect(0, 0, 1080, 1920)
+        framing = Framing()
+        for angle in range(4):
+            self.assertEqual(framing.quarter_turns, angle)
+            shape = "portrait" if angle % 2 else "landscape"
+            self.assertEqual(framing.matching_shape("landscape"), shape)
+            self.assertEqual(framing.matching_shape("square"), "square")
+            matching = portrait if angle % 2 else landscape
+            self.assertEqual(framing.source_rect(matching), matching)
+            fitted = framing.source_rect(landscape if angle % 2 else portrait)
+            self.assertAlmostEqual(fitted.width / fitted.height, 9 / 16 if angle % 2 else 16 / 9)
+            framing = framing.rotate(1)
+        self.assertEqual(framing, Framing())
 
     def test_clockwise_rotation_preserves_the_crop_subject(self):
         value = Framing(0, True, .65, .32, .5)

@@ -38,9 +38,10 @@ class Framing:
             return self.rotate(-1)
         return self
 
-    def turn_in(self, shape, direction):
-        turned = self.rotate(direction)
-        return turned if shape == "square" else turned.rotate(direction)
+    def matching_shape(self, shape):
+        if shape == "square":
+            return shape
+        return "portrait" if self.quarter_turns % 2 else "landscape"
 
     def pack(self):
         x, y, size = (int(value * 511 + .5) for value in (self.x, self.y, self.size))
