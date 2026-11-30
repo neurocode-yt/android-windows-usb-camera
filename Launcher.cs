@@ -10,7 +10,7 @@ internal static class Launcher
     private static void Main()
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
-        string script = Path.Combine(folder, "source", "reno_camera.py");
+        string script = Path.Combine(folder, "source", "desktop_ui.py");
         if (!File.Exists(script))
         {
             ShowError("Extract the entire Reno USB Camera folder before opening the app.");
