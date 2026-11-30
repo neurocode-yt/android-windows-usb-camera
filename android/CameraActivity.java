@@ -1,291 +1,220 @@
 package org.usbcamera.renolink;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.hardware.camera2.CameraCaptureSession;
-import android.hardware.camera2.CameraCharacteristics;
-import android.hardware.camera2.CameraDevice;
-import android.hardware.camera2.CameraManager;
-import android.hardware.camera2.CaptureRequest;
-import android.hardware.camera2.params.OutputConfiguration;
-import android.hardware.camera2.params.SessionConfiguration;
-import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaCodecList;
-import android.media.MediaFormat;
-import android.net.LocalServerSocket;
-import android.net.LocalSocket;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.SystemClock;
-import android.util.Log;
-import android.util.Range;
+import android.os.IBinder;
+import android.view.Gravity;
 import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.concurrent.atomic.AtomicBoolean;
-
 public final class CameraActivity extends Activity {
-    private static final String TAG = "RenoUsbCamera";
-    private static final String MIME = MediaFormat.MIMETYPE_VIDEO_HEVC;
-    private static final int WIDTH = 3840;
-    private static final int HEIGHT = 2160;
-    private static final int FPS = 60;
-
-    private final HandlerThread worker = new HandlerThread("reno-camera");
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private Handler handler;
-    private TextView status;
-    private LocalServerSocket server;
-    private volatile LocalSocket connection;
-    private CameraDevice camera;
-    private CameraCaptureSession session;
-    private MediaCodec encoder;
+    private CameraStreamService service;
+    private boolean bound;
+    private boolean started;
+    private boolean draggingCrop;
     private Surface surface;
-    private DataOutputStream output;
-    private byte[] payload = new byte[256 * 1024];
-    private byte[] codecConfig;
-    private boolean sentConfig;
+    private SurfaceView preview;
+    private CheckBox showPreview;
+    private TextView status;
+    private TextView cropLabel;
+    private SeekBar crop;
+    private Button reset;
+    private Button sleep;
+    private Button stop;
+
+    private final ServiceConnection binding = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            service = ((CameraStreamService.LocalBinder) binder).service();
+            service.setListener(CameraActivity.this::updateState);
+            connectPreview();
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            service = null;
+            updateState("Camera disconnected", false, 100);
+        }
+    };
 
     @Override
-    public void onCreate(Bundle savedState) {
-        super.onCreate(savedState);
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        status = new TextView(this);
-        status.setPadding(48, 96, 48, 48);
-        status.setTextSize(22);
-        status.setText("Reno USB Camera\n\nWaiting for the Windows app…");
-        setContentView(status);
-        String token = getIntent().getStringExtra("channel");
-        if (token == null || !token.matches("[0-9a-f]{32}")) {
-            finish();
-            return;
+        setContentView(createControls());
+        if (state != null) showPreview.setChecked(state.getBoolean("preview", true));
+        updateState("Waiting for Windows…", false, 100);
+    }
+
+    @Override
+    protected void onPostResume() {
+        super.onPostResume();
+        Intent target = new Intent(this, CameraStreamService.class);
+        String channel = getIntent().getStringExtra("channel");
+        if (!started && channel != null) {
+            started = true;
+            startForegroundService(target.putExtra("channel", channel));
         }
-        worker.start();
-        handler = new Handler(worker.getLooper());
-        handler.post(() -> start(token));
+        if (!bound) bound = bindService(target, binding, 0);
     }
 
-    @SuppressLint("MissingPermission")
-    private void start(String token) {
-        try {
-            CameraManager manager = getSystemService(CameraManager.class);
-            String frontId = null;
-            boolean realTime = false;
-            for (String id : manager.getCameraIdList()) {
-                CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
-                if (Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT).equals(
-                        characteristics.get(CameraCharacteristics.LENS_FACING))) {
-                    frontId = id;
-                    realTime = Integer.valueOf(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME).equals(
-                            characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
-                    break;
-                }
-            }
-            if (frontId == null) throw new IOException("Front camera unavailable");
-
-            server = new LocalServerSocket("renolink-" + token);
-            handler.postDelayed(() -> {
-                if (camera == null) close("Camera did not open");
-            }, 10000);
-            final boolean timestampIsRealTime = realTime;
-            final String cameraId = frontId;
-            new Thread(() -> accept(token, timestampIsRealTime, manager, cameraId), "reno-usb").start();
-        } catch (Exception error) {
-            close(error.toString());
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private void accept(String token, boolean realTime, CameraManager manager, String cameraId) {
-        try {
-            DataOutputStream stream = authenticate(token, realTime);
-            if (stream == null) return;
-            handler.post(() -> {
-                if (closed.get()) return;
-                output = stream;
-                try {
-                    startEncoder();
-                    manager.openCamera(cameraId, new CameraDevice.StateCallback() {
-                        @Override public void onOpened(CameraDevice device) {
-                            if (closed.get()) { device.close(); return; }
-                            camera = device;
-                            configureCamera();
-                        }
-                        @Override public void onDisconnected(CameraDevice device) { device.close(); close("Camera disconnected"); }
-                        @Override public void onError(CameraDevice device, int error) { device.close(); close("Camera error " + error); }
-                    }, handler);
-                } catch (Exception error) {
-                    close(error.toString());
-                }
-            });
-        } catch (IOException error) {
-            handler.post(() -> close(error.toString()));
-        }
-    }
-
-    private DataOutputStream authenticate(String token, boolean realTime) throws IOException {
-        byte[] expected = token.getBytes(StandardCharsets.US_ASCII);
-        while (!closed.get()) {
-            LocalSocket peer = server.accept();
-            connection = peer;
-            try {
-                peer.setSoTimeout(2000);
-                byte[] received = new byte[expected.length];
-                new DataInputStream(peer.getInputStream()).readFully(received);
-                if (!MessageDigest.isEqual(expected, received)) throw new IOException("Invalid USB session");
-                peer.setSoTimeout(0);
-                peer.setSendBufferSize(1024 * 1024);
-                DataOutputStream stream = new DataOutputStream(peer.getOutputStream());
-                stream.writeInt(0x524e4f32); // RNO2
-                stream.writeInt(WIDTH);
-                stream.writeInt(HEIGHT);
-                stream.writeInt(realTime ? 1 : 0);
-                stream.writeLong(SystemClock.elapsedRealtimeNanos());
-                stream.flush();
-                return stream;
-            } catch (IOException invalidConnection) {
-                try { peer.close(); } catch (IOException ignored) {}
-            }
-        }
-        return null;
-    }
-
-    private void startEncoder() throws IOException {
-        for (MediaCodecInfo candidate : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (candidate.isEncoder() && candidate.isHardwareAccelerated()
-                    && Arrays.asList(candidate.getSupportedTypes()).contains(MIME)
-                    && candidate.getCapabilitiesForType(MIME).getVideoCapabilities().areSizeAndRateSupported(WIDTH, HEIGHT, FPS)) {
-                encoder = MediaCodec.createByCodecName(candidate.getName());
-                break;
-            }
-        }
-        if (encoder == null) throw new IOException("4K60 hardware HEVC encoder unavailable");
-        MediaFormat format = MediaFormat.createVideoFormat(MIME, WIDTH, HEIGHT);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, 36_000_000);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-        format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-        encoder.setCallback(new MediaCodec.Callback() {
-            @Override public void onInputBufferAvailable(MediaCodec codec, int index) {}
-            @Override public void onOutputFormatChanged(MediaCodec codec, MediaFormat changed) {
-                ByteBuffer config = changed.getByteBuffer("csd-0");
-                if (config != null) {
-                    codecConfig = new byte[config.remaining()];
-                    config.get(codecConfig);
-                }
-            }
-            @Override public void onOutputBufferAvailable(MediaCodec codec, int index, MediaCodec.BufferInfo info) {
-                if (closed.get()) return;
-                String error = null;
-                try {
-                    ByteBuffer data = codec.getOutputBuffer(index);
-                    if (data != null && info.size != 0) {
-                        if (payload.length < info.size) payload = new byte[info.size];
-                        data.position(info.offset);
-                        data.get(payload, 0, info.size);
-                        if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                            send(payload, info.size, 0);
-                            sentConfig = true;
-                        } else {
-                            if (!sentConfig && codecConfig != null) {
-                                send(codecConfig, codecConfig.length, 0);
-                                sentConfig = true;
-                            }
-                            send(payload, info.size, info.presentationTimeUs);
-                        }
-                    }
-                } catch (Exception failure) {
-                    error = failure.toString();
-                } finally {
-                    codec.releaseOutputBuffer(index, false);
-                }
-                if (error != null) close(error);
-            }
-            @Override public void onError(MediaCodec codec, MediaCodec.CodecException error) { close(error.toString()); }
-        }, handler);
-        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        surface = encoder.createInputSurface();
-        encoder.start();
-    }
-
-    private void configureCamera() {
-        try {
-            CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-            builder.addTarget(surface);
-            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(FPS, FPS));
-            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
-            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
-            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
-            CaptureRequest request = builder.build();
-
-            OutputConfiguration output = new OutputConfiguration(surface);
-            output.setStreamUseCase(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
-            SessionConfiguration configuration = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                    Collections.singletonList(output), command -> handler.post(command), new CameraCaptureSession.StateCallback() {
-                @Override public void onConfigured(CameraCaptureSession configured) {
-                    if (closed.get()) { configured.close(); return; }
-                    session = configured;
-                    try {
-                        session.setRepeatingRequest(request, null, handler);
-                        runOnUiThread(() -> status.setText("Reno USB Camera\n\nFront camera · 4K\n\nLeave this screen open while streaming."));
-                    } catch (Exception error) {
-                        close(error.toString());
-                    }
-                }
-                @Override public void onConfigureFailed(CameraCaptureSession failed) {
-                    failed.close();
-                    close("Front camera rejected the 4K60 recording session");
-                }
-            });
-            // On this Reno14, the fixed range must be handed to the HAL before stream setup.
-            configuration.setSessionParameters(request);
-            camera.createCaptureSession(configuration);
-        } catch (Exception error) {
-            close(error.toString());
-        }
-    }
-
-    private void send(byte[] data, int length, long ptsUs) throws IOException {
-        output.writeInt(length);
-        output.writeLong(ptsUs);
-        output.writeLong(SystemClock.elapsedRealtimeNanos());
-        output.write(data, 0, length);
-    }
-
-    private void close(String reason) {
-        if (!closed.compareAndSet(false, true)) return;
-        Log.i(TAG, reason);
-        closeSockets();
-        if (session != null) session.close();
-        if (camera != null) camera.close();
-        if (encoder != null) encoder.release();
-        if (surface != null) surface.release();
-        worker.quitSafely();
-        runOnUiThread(this::finish);
-    }
-
-    private void closeSockets() {
-        try { if (connection != null) connection.close(); } catch (IOException ignored) {}
-        try { if (server != null) server.close(); } catch (IOException ignored) {}
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("preview", showPreview.isChecked());
+        super.onSaveInstanceState(state);
     }
 
     @Override
     protected void onStop() {
+        if (service != null) {
+            service.setListener(null);
+            service.setPreviewSurface(null);
+            service = null;
+        }
+        if (bound) {
+            unbindService(binding);
+            bound = false;
+        }
         super.onStop();
-        closeSockets();
-        if (handler != null) handler.post(() -> close("Camera screen closed"));
     }
+
+    private View createControls() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setBackgroundColor(0xffeef1f5);
+        int padding = dp(14);
+        layout.setPadding(padding, padding, padding, padding);
+        layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(padding + safe.left, padding + safe.top, padding + safe.right, padding + safe.bottom);
+            return insets;
+        });
+        status = label("Waiting for Windows…", 16);
+        layout.addView(status);
+
+        FrameLayout viewport = new FrameLayout(this);
+        viewport.setBackgroundColor(0xff102538);
+        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, 0, 1);
+        space.setMargins(0, dp(7), 0, dp(5));
+        layout.addView(viewport, space);
+        preview = new SurfaceView(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec);
+                int height = MeasureSpec.getSize(heightSpec);
+                width = Math.min(width, height * 16 / 9);
+                setMeasuredDimension(width, width * 9 / 16);
+            }
+        };
+        viewport.addView(preview, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        preview.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                surface = holder.getSurface();
+                connectPreview();
+            }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                surface = null;
+                connectPreview();
+            }
+        });
+
+        showPreview = new CheckBox(this);
+        showPreview.setText("Show phone preview");
+        showPreview.setTextColor(0xff102538);
+        showPreview.setChecked(true);
+        showPreview.setOnCheckedChangeListener((button, checked) -> {
+            preview.setVisibility(checked ? View.VISIBLE : View.INVISIBLE);
+            connectPreview();
+        });
+        layout.addView(showPreview);
+
+        LinearLayout cropRow = new LinearLayout(this);
+        cropRow.setGravity(Gravity.CENTER_VERTICAL);
+        cropLabel = label("Center crop · 100%", 14);
+        cropRow.addView(cropLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        reset = button("Reset crop", () -> {
+            if (service != null) service.setCrop(100);
+        });
+        cropRow.addView(reset);
+        layout.addView(cropRow);
+        crop = new SeekBar(this);
+        crop.setContentDescription("Center crop retained area");
+        crop.setMin(40);
+        crop.setMax(100);
+        crop.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar bar) { draggingCrop = true; }
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser) {
+                    showCrop(value);
+                    if (!draggingCrop && service != null) service.setCrop(value);
+                }
+            }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                draggingCrop = false;
+                if (service != null) service.setCrop(bar.getProgress());
+            }
+        });
+        layout.addView(crop);
+
+        LinearLayout actions = new LinearLayout(this);
+        sleep = button("Phone screen off", () -> {
+            if (service != null) service.sleepPhone();
+        });
+        stop = button("Stop camera", () -> {
+            if (service != null) service.requestStop();
+            finish();
+        });
+        actions.addView(sleep, new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
+        layout.addView(actions);
+        return layout;
+    }
+
+    private void connectPreview() {
+        if (service != null) service.setPreviewSurface(showPreview.isChecked() ? surface : null);
+    }
+
+    private void updateState(String text, boolean live, int value) {
+        status.setText(text);
+        sleep.setEnabled(live);
+        stop.setEnabled(live);
+        crop.setEnabled(live);
+        reset.setEnabled(live);
+        if (!draggingCrop) {
+            crop.setProgress(value);
+            showCrop(value);
+        }
+    }
+
+    private void showCrop(int value) { cropLabel.setText("Center crop · " + value + "%"); }
+
+    private TextView label(String text, float size) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(Color.rgb(16, 37, 56));
+        return view;
+    }
+
+    private Button button(String text, Runnable action) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 }

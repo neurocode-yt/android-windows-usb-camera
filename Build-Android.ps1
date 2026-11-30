@@ -16,7 +16,8 @@ $source = Join-Path $PSScriptRoot 'android'
 $build = Join-Path $PSScriptRoot 'build'
 New-Item -ItemType Directory -Path "$build\classes", "$build\dex" -Force | Out-Null
 
-& "$env:JAVA_HOME\bin\javac.exe" --release 17 -cp $android -d "$build\classes" "$source\CameraActivity.java"
+$javaSources = (Get-ChildItem -LiteralPath $source -Filter '*.java' -File).FullName
+& "$env:JAVA_HOME\bin\javac.exe" --release 17 -cp $android -d "$build\classes" $javaSources
 & "$env:JAVA_HOME\bin\jar.exe" cf "$build\classes.jar" -C "$build\classes" .
 & "$tools\d8.bat" --lib $android --min-api 33 --output "$build\dex" "$build\classes.jar"
 & "$tools\aapt2.exe" link -o "$build\unsigned.apk" -I $android --manifest "$source\AndroidManifest.xml"

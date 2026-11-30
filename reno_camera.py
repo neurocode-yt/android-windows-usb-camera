@@ -14,7 +14,7 @@ import threading
 import time
 import winreg
 from collections import deque
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 
 import av
@@ -23,6 +23,7 @@ from av.codec.hwaccel import HWAccel
 from av.video.reformatter import VideoReformatter
 
 from cuda_copy import CudaCopy, CudaError
+from desktop_preview import ObsPreview
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -32,6 +33,11 @@ PACKAGE = "org.usbcamera.renolink"
 COMPONENT = f"{PACKAGE}/.CameraActivity"
 HANDSHAKE = struct.Struct(">4sIIIQ")
 FRAME_HEADER = struct.Struct(">IQQ")
+CONTROL = struct.Struct(">BH")
+CONTROL_PTS = (1 << 64) - 1
+CROP = 1
+PHONE_SLEEP = 2
+PHONE_PREVIEW = 3
 SIZE = (3840, 2160)
 US = Fraction(1, 1_000_000)
 HEVC_START_CODE = re.compile(b"\x00\x00\x00?\x01(.)", re.DOTALL)
@@ -65,6 +71,31 @@ def adb(executable, *args, timeout=12, required=True):
     if required and result.returncode:
         raise CameraError(message or f"ADB exited with code {result.returncode}")
     return message
+
+
+@contextmanager
+def keep_pc_awake():
+    set_state = ctypes.WinDLL("kernel32").SetThreadExecutionState
+    set_state.argtypes = (ctypes.c_uint32,)
+    set_state.restype = ctypes.c_uint32
+    active = set_state(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    try:
+        yield
+    finally:
+        if active:
+            set_state(0x80000000)
+
+
+def sleep_pc_display(window_handle):
+    user32 = ctypes.WinDLL("user32")
+    ancestor = user32.GetAncestor
+    ancestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    ancestor.restype = ctypes.c_void_p
+    window = ancestor(window_handle, 2) or window_handle  # GA_ROOT
+    default_window_proc = user32.DefWindowProcW
+    default_window_proc.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t)
+    default_window_proc.restype = ctypes.c_ssize_t
+    default_window_proc(window, 0x0112, 0xF170, 2)  # WM_SYSCOMMAND / SC_MONITORPOWER
 
 
 def receive(sock, length, stopped):
@@ -101,7 +132,7 @@ def connect(port, token, stopped):
                 sock.close()
             raise
         magic, width, height, _flags, phone_clock = HANDSHAKE.unpack(packet)
-        if magic != b"RNO2" or (width, height) != SIZE:
+        if magic != b"RNO3" or (width, height) != SIZE:
             sock.close()
             raise CameraError("Unexpected camera stream. Reinstall the supplied Android APK.")
         offset = (before + after) // 2 - phone_clock
@@ -168,7 +199,7 @@ class VirtualCamera:
             self.cuda = None
         return self
 
-    def publish(self, frame):
+    def publish(self, frame, display):
         if (frame.width, frame.height) != SIZE:
             raise CameraError(f"Expected 3840 × 2160, received {frame.width} × {frame.height}.")
         start = time.perf_counter_ns()
@@ -187,7 +218,10 @@ class VirtualCamera:
                 source = np.ndarray(dest.shape, dtype=np.uint8, buffer=src, strides=(src.line_size, 1))
                 np.copyto(dest, source)
         struct.pack_into("<II", self.mapped, 4, self.index, 2)
-        return converted - start, time.perf_counter_ns() - converted
+        sent = time.perf_counter_ns() - converted
+        if display is not None:
+            display.from_nv12(*self.planes[slot])
+        return converted - start, sent
 
     def __exit__(self, *_):
         struct.pack_into("<I", self.mapped, 8, 3)
@@ -218,21 +252,73 @@ def is_random_access_unit(packet):
     return any(16 <= ((match[1][0] >> 1) & 0x3F) <= 21 for match in HEVC_START_CODE.finditer(packet))
 
 
-def run_stream(stopped, notify, test_seconds=None, direct_obs=False):
+class PhoneControls:
+    def __init__(self, state_changed):
+        self.state_changed = state_changed
+        self.pending = queue.SimpleQueue()
+        self.sleeping = threading.Event()
+
+    def crop(self, value):
+        self.pending.put((CROP, max(40, min(100, int(value)))))
+
+    def sleep(self):
+        self.pending.put((PHONE_SLEEP, 0))
+
+    def sleep_phone(self, executable):
+        if self.sleeping.is_set():
+            return
+        self.sleeping.set()
+
+        def send_sleep():
+            try:
+                adb(executable, "shell", "input", "keyevent", "KEYCODE_SLEEP", timeout=5)
+            except (CameraError, OSError, subprocess.SubprocessError) as error:
+                self.state_changed("notice", f"Could not turn off the phone screen. {error}")
+            finally:
+                self.sleeping.clear()
+
+        threading.Thread(target=send_sleep, daemon=True, name="phone-display").start()
+
+    def send_pending(self, sock, executable):
+        while True:
+            try:
+                command, value = self.pending.get_nowait()
+            except queue.Empty:
+                return
+            if command == PHONE_SLEEP:
+                self.sleep_phone(executable)
+            elif command == CROP:
+                sock.sendall(CONTROL.pack(command, value))
+
+    def receive(self, data, executable):
+        if len(data) != CONTROL.size:
+            return
+        command, value = CONTROL.unpack(data)
+        if command == PHONE_SLEEP:
+            self.sleep_phone(executable)
+        elif command == CROP and 40 <= value <= 100:
+            self.state_changed("crop", value)
+        elif command == PHONE_PREVIEW and value in (0, 1):
+            self.state_changed("phone_preview", bool(value))
+
+
+def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None):
     executable = find_adb()
     port = None
     launched = False
     camera_output = nullcontext() if direct_obs else VirtualCamera()
-    with camera_output as virtual:
+    with keep_pc_awake(), camera_output as virtual:
         try:
             if adb(executable, "get-state") != "device":
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
-            if not adb(executable, "shell", "pm", "path", PACKAGE, required=False).startswith("package:"):
-                notify("Installing the Android camera app…")
+            installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
+            version = re.search(r"\bversionCode=(\d+)", installed)
+            if not version or int(version[1]) < 2:
+                notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
                     raise CameraError("Keep Reno USB Camera.apk next to the Windows app.")
-                adb(executable, "install", "-g", str(package), timeout=60)
+                adb(executable, "install", "-r", "-g", str(package), timeout=60)
             if stopped.is_set():
                 raise Stopped()
             if virtual is not None:
@@ -248,11 +334,22 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False):
             if "Error:" in response or "Exception" in response:
                 raise CameraError(response)
             sock, clock_offset, rtt = connect(port, token, stopped)
+            controls = controls or PhoneControls(lambda *_: None)
+
+            def packets():
+                while not stopped.is_set():
+                    controls.send_pending(sock, executable)
+                    data, pts, encoded_ns = receive_packet(sock, stopped)
+                    if pts != CONTROL_PTS:
+                        return data, pts, encoded_ns
+                    controls.receive(data, executable)
+                raise Stopped()
+
             with sock:
                 if direct_obs:
-                    send_to_obs(sock, stopped, notify, clock_offset, test_seconds)
+                    send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display)
                 else:
-                    receive_frames(sock, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds)
+                    receive_frames(packets, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds, display)
         finally:
             if launched:
                 adb(executable, "shell", "am", "force-stop", PACKAGE, timeout=4, required=False)
@@ -267,18 +364,19 @@ def receive_packet(sock, stopped):
     return receive(sock, length, stopped), pts, encoded_ns
 
 
-def send_to_obs(sock, stopped, notify, clock_offset, test_seconds):
+def send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display):
     frames = deque(maxlen=120)
     ages = deque(maxlen=120)
     first_pts = None
     last_report = time.monotonic()
     start = None
     config = bytearray()
-    with av.open(OBS_INPUT + "?pkt_size=1316", "w", format="mpegts",
-                 options={"flush_packets": "1", "mpegts_flags": "resend_headers"}) as output:
+    preview = ObsPreview(display, lambda: open_decoder(False)) if display is not None else nullcontext()
+    with preview as viewer, av.open(OBS_INPUT + "?pkt_size=1316", "w", format="mpegts",
+                                     options={"flush_packets": "1", "mpegts_flags": "resend_headers"}) as output:
         track = output.add_mux_stream("hevc", rate=60, width=SIZE[0], height=SIZE[1], time_base=US)
         while not stopped.is_set():
-            data, pts, encoded_ns = receive_packet(sock, stopped)
+            data, pts, encoded_ns = packets()
             if pts == 0:
                 config = data
                 continue
@@ -287,12 +385,15 @@ def send_to_obs(sock, stopped, notify, clock_offset, test_seconds):
                 if not key:
                     continue
                 first_pts = pts
-            packet = av.Packet(config + data if config and key else data)
+            coded = config + data if config and key else data
+            packet = av.Packet(coded)
             packet.pts = packet.dts = pts - first_pts
             packet.time_base = US
             packet.is_keyframe = key
             packet.stream = track
             output.mux(packet)
+            if viewer is not None:
+                viewer.offer(coded, key)
             frames.append(pts)
             ages.append((time.perf_counter_ns() - encoded_ns - clock_offset) / 1e6)
             now = time.monotonic()
@@ -307,7 +408,7 @@ def send_to_obs(sock, stopped, notify, clock_offset, test_seconds):
                 return
 
 
-def receive_frames(sock, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds):
+def receive_frames(packets, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds, display):
     # Decode every access unit. Bound the queue after decoding so the virtual camera stays live
     # if a Windows consumer temporarily delays the frame copy.
     ready = queue.Queue(maxsize=2)
@@ -323,7 +424,7 @@ def receive_frames(sock, decoder, virtual, stopped, notify, clock_offset, rtt, t
                     frame, encoded_ns = ready.get(timeout=0.1)
                 except queue.Empty:
                     continue
-                convert_ns, send_ns = virtual.publish(frame)
+                convert_ns, send_ns = virtual.publish(frame, display)
                 publish_ns = time.perf_counter_ns()
                 age = (publish_ns - encoded_ns - clock_offset) / 1e6
                 with lock:
@@ -345,7 +446,7 @@ def receive_frames(sock, decoder, virtual, stopped, notify, clock_offset, rtt, t
         while not stopped.is_set():
             if not errors.empty():
                 raise errors.get()
-            data, pts, encoded_ns = receive_packet(sock, stopped)
+            data, pts, encoded_ns = packets()
             if pts == 0:
                 config = data
                 latest_config = data.copy()
@@ -411,117 +512,6 @@ def receive_frames(sock, decoder, virtual, stopped, notify, clock_offset, rtt, t
         publisher.join()
 
 
-def run_window():
-    import tkinter as tk
-    from tkinter import ttk
-
-    window = tk.Tk()
-    window.title("Reno USB Camera")
-    window.geometry("550x310")
-    window.minsize(530, 310)
-    window.configure(background="#eef1f5")
-    content = tk.Frame(window, bg="#eef1f5", padx=26, pady=23)
-    content.pack(fill="both", expand=True)
-    tk.Label(content, text="Reno USB Camera", font=("Segoe UI", 22, "bold"), fg="#102538", bg="#eef1f5").pack(anchor="w")
-    tk.Label(content, text="Front camera  ·  3840 × 2160  ·  60 fps target", font=("Segoe UI", 11), fg="#405466", bg="#eef1f5").pack(anchor="w", pady=(3, 14))
-    events = queue.SimpleQueue()
-    status = tk.StringVar(value="Connect your Reno14 with a USB data cable.")
-    tk.Label(content, textvariable=status, wraplength=458, justify="left", anchor="w", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(fill="x")
-    row = tk.Frame(content, bg="#eef1f5")
-    row.pack(anchor="w", pady=(14, 8))
-    output = tk.StringVar(value="Windows webcam")
-    hint = tk.StringVar(value="Select OBS Virtual Camera in your Windows app.")
-    outputs = ttk.Combobox(content, textvariable=output, state="readonly", width=25,
-                           values=("Windows webcam", "Direct OBS feed"))
-    outputs.pack(anchor="w", pady=(0, 9))
-    stop = threading.Event()
-    job = None
-    closing = False
-    failed = False
-
-    def worker(direct_obs):
-        try:
-            run_stream(stop, lambda message: events.put(("status", message)), direct_obs=direct_obs)
-        except Stopped:
-            pass
-        except (CameraError, CudaError, OSError, ValueError, subprocess.SubprocessError, av.FFmpegError) as error:
-            if not stop.is_set():
-                events.put(("error", str(error)))
-        finally:
-            events.put(("done", ""))
-
-    def start():
-        nonlocal job, failed
-        if job and job.is_alive():
-            return
-        failed = False
-        stop.clear()
-        status.set("Checking USB connection…")
-        start_button.config(state="disabled")
-        stop_button.config(state="normal")
-        outputs.config(state="disabled")
-        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed",))
-        job.start()
-
-    def request_stop():
-        stop.set()
-        stop_button.config(state="disabled")
-        status.set("Stopping camera…")
-
-    def close():
-        nonlocal closing
-        if job and job.is_alive():
-            closing = True
-            request_stop()
-        else:
-            window.destroy()
-
-    def poll():
-        nonlocal failed
-        while not events.empty():
-            kind, message = events.get()
-            if kind == "error":
-                failed = True
-                status.set(message)
-            elif kind == "status" and not stop.is_set():
-                status.set(message)
-            elif kind == "done":
-                if closing:
-                    window.destroy()
-                    return
-                start_button.config(state="normal")
-                stop_button.config(state="disabled")
-                outputs.config(state="readonly")
-                if not failed:
-                    status.set("Camera stopped.")
-        window.after(80, poll)
-
-    start_button = ttk.Button(row, text="Start camera", command=start)
-    start_button.pack(side="left", padx=(0, 8))
-    stop_button = ttk.Button(row, text="Stop", state="disabled", command=request_stop)
-    stop_button.pack(side="left")
-
-    def copy_input():
-        window.clipboard_clear()
-        window.clipboard_append(OBS_INPUT)
-
-    copy_button = ttk.Button(row, text="Copy OBS input", command=copy_input)
-
-    def change_output(_):
-        if output.get() == "Direct OBS feed":
-            hint.set("Add a Media Source in OBS and paste the copied input.")
-            copy_button.pack(side="left", padx=(8, 0))
-        else:
-            hint.set("Select OBS Virtual Camera in your Windows app.")
-            copy_button.pack_forget()
-
-    outputs.bind("<<ComboboxSelected>>", change_output)
-    tk.Label(content, textvariable=hint, wraplength=472, justify="left", font=("Segoe UI", 10),
-             fg="#405466", bg="#eef1f5").pack(anchor="w")
-    window.protocol("WM_DELETE_WINDOW", close)
-    window.after(80, poll)
-    window.mainloop()
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -531,4 +521,6 @@ if __name__ == "__main__":
     if arguments.test_seconds:
         run_stream(threading.Event(), lambda value: print(value, flush=True), arguments.test_seconds, arguments.direct_obs)
     else:
+        from desktop_ui import run_window
+
         run_window()
