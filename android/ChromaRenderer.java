@@ -42,6 +42,9 @@ final class ChromaRenderer implements AutoCloseable {
             uniform samplerExternalOES cameraImage;
             uniform sampler2D backgroundImage;
             uniform mat4 cameraMatrix;
+            uniform vec4 outputRect;
+            uniform vec4 sourceRect;
+            uniform int rotation;
             uniform vec2 pixel;
             uniform vec3 keyColor;
             uniform vec3 backgroundColor;
@@ -50,7 +53,12 @@ final class ChromaRenderer implements AutoCloseable {
             uniform vec4 controls;
 
             vec3 cameraAt(vec2 p) {
-                vec2 sampleUv = (cameraMatrix * vec4(clamp(p, 0.0, 1.0), 0.0, 1.0)).xy;
+                vec2 topLeft = vec2(p.x, 1.0 - p.y);
+                vec2 point = sourceRect.xy + clamp((topLeft - outputRect.xy) / outputRect.zw, 0.0, 1.0) * sourceRect.zw;
+                if (rotation == 1) point = vec2(point.y, 1.0 - point.x);
+                else if (rotation == 2) point = 1.0 - point;
+                else if (rotation == 3) point = vec2(1.0 - point.y, point.x);
+                vec2 sampleUv = (cameraMatrix * vec4(point.x, 1.0 - point.y, 0.0, 1.0)).xy;
                 return texture2D(cameraImage, sampleUv).rgb;
             }
             vec2 chroma(vec3 c) {
@@ -64,6 +72,11 @@ final class ChromaRenderer implements AutoCloseable {
                 return smoothstep(max(0.0, threshold - transition * 0.5), threshold + transition * 0.5, difference);
             }
             void main() {
+                vec2 position = vec2(uv.x, 1.0 - uv.y);
+                if (any(lessThan(position, outputRect.xy)) || any(greaterThan(position, outputRect.xy + outputRect.zw))) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
                 vec3 foreground = cameraAt(uv);
                 if (controls.x < 0.5 || controls.y <= 0.0) {
                     gl_FragColor = vec4(foreground, 1.0);
@@ -103,6 +116,9 @@ final class ChromaRenderer implements AutoCloseable {
 
     private final int width;
     private final int height;
+    private final int sourceWidth;
+    private final int sourceHeight;
+    private final Framing.Shape shape;
     private final Surface output;
     private final Consumer<String> failed;
     private final HandlerThread thread = new HandlerThread("reno-chroma");
@@ -111,6 +127,7 @@ final class ChromaRenderer implements AutoCloseable {
     private final float[] transform = new float[16];
     private final FloatBuffer quad = ByteBuffer.allocateDirect(8 * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private volatile ChromaSettings settings;
+    private volatile Framing framing;
     private Handler handler;
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
@@ -119,19 +136,28 @@ final class ChromaRenderer implements AutoCloseable {
     private Surface cameraSurface;
     private int program;
     private int matrixLocation;
+    private int outputRectLocation;
+    private int sourceRectLocation;
+    private int rotationLocation;
     private int keyLocation;
     private int backgroundLocation;
     private int backgroundScaleLocation;
     private int hasImageLocation;
     private int controlsLocation;
     private ChromaSettings applied;
+    private Framing positioned;
     private Bitmap uploadedImage;
 
-    ChromaRenderer(Surface output, int width, int height, ChromaSettings settings, Consumer<String> failed) {
+    ChromaRenderer(Surface output, int width, int height, int sourceWidth, int sourceHeight, Framing.Shape shape,
+                   ChromaSettings settings, Framing framing, Consumer<String> failed) {
         this.output = output;
         this.width = width;
         this.height = height;
+        this.sourceWidth = sourceWidth;
+        this.sourceHeight = sourceHeight;
+        this.shape = shape;
         this.settings = settings;
+        this.framing = framing;
         this.failed = failed;
         quad.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
     }
@@ -152,6 +178,8 @@ final class ChromaRenderer implements AutoCloseable {
     }
 
     void update(ChromaSettings value) { settings = value; }
+
+    void update(Framing value) { framing = value; }
 
     private void setup() {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
@@ -177,6 +205,9 @@ final class ChromaRenderer implements AutoCloseable {
         GLES20.glEnableVertexAttribArray(position);
         GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, quad);
         matrixLocation = uniform("cameraMatrix");
+        outputRectLocation = uniform("outputRect");
+        sourceRectLocation = uniform("sourceRect");
+        rotationLocation = uniform("rotation");
         keyLocation = uniform("keyColor");
         backgroundLocation = uniform("backgroundColor");
         backgroundScaleLocation = uniform("backgroundScale");
@@ -188,7 +219,7 @@ final class ChromaRenderer implements AutoCloseable {
         GLES20.glGenTextures(2, textures, 0);
         bindTexture(0, EXTERNAL, textures[0]);
         cameraTexture = new SurfaceTexture(textures[0]);
-        cameraTexture.setDefaultBufferSize(width, height);
+        cameraTexture.setDefaultBufferSize(sourceWidth, sourceHeight);
         cameraSurface = new Surface(cameraTexture);
         bindTexture(1, TEXTURE_2D, textures[1]);
         // A complete texture is required even when the shader uses a solid background.
@@ -212,6 +243,11 @@ final class ChromaRenderer implements AutoCloseable {
             cameraTexture.updateTexImage();
             cameraTexture.getTransformMatrix(transform);
             GLES20.glUniformMatrix4fv(matrixLocation, 1, false, transform, 0);
+            Framing next = framing;
+            if (next != positioned) {
+                position(next);
+                positioned = next;
+            }
             ChromaSettings value = settings;
             if (value != applied) {
                 apply(value);
@@ -223,6 +259,24 @@ final class ChromaRenderer implements AutoCloseable {
         } catch (RuntimeException error) {
             fail(error);
         }
+    }
+
+    private void position(Framing value) {
+        Framing.Rect canvas = new Framing.Rect(0, 0, width, height);
+        if (shape == Framing.Shape.SQUARE && !value.editing()) {
+            Framing.Rect source = value.fit(canvas, sourceWidth, sourceHeight);
+            Framing.Rect crop = value.crop(source);
+            GLES20.glUniform4f(outputRectLocation, 0, 0, 1, 1);
+            GLES20.glUniform4f(sourceRectLocation, (crop.left() - source.left()) / source.width(),
+                    (crop.top() - source.top()) / source.height(), crop.width() / source.width(),
+                    crop.height() / source.height());
+        } else {
+            Framing.Rect fit = value.fit(canvas, sourceWidth, sourceHeight);
+            GLES20.glUniform4f(outputRectLocation, fit.left() / width, fit.top() / height, fit.width() / width,
+                    fit.height() / height);
+            GLES20.glUniform4f(sourceRectLocation, 0, 0, 1, 1);
+        }
+        GLES20.glUniform1i(rotationLocation, value.quarterTurns());
     }
 
     private void apply(ChromaSettings value) {

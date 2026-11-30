@@ -9,4 +9,8 @@ record ChromaSettings(boolean enabled, int keyColor, int intensity, int cleanup,
     static final int DEFAULT_BACKGROUND = 0xff192431;
     static final ChromaSettings DEFAULT = new ChromaSettings(true, GREEN, 44, 16, 24,
             DEFAULT_BACKGROUND, null);
+
+    ChromaSettings disabled() {
+        return new ChromaSettings(false, keyColor, intensity, cleanup, feather, backgroundColor, backgroundImage);
+    }
 }

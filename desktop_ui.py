@@ -1,12 +1,15 @@
 import queue
 import subprocess
 import threading
+from dataclasses import replace
 
 import av
 
 from cuda_copy import CudaError
+from desktop_crop import PreviewCanvas
 from desktop_preview import DesktopPreview
-from reno_camera import CameraError, GREEN_SCREEN, NATIVE, OBS_INPUT, PhoneControls, Stopped, run_stream, sleep_pc_display
+from framing import Framing
+from reno_camera import CAMERA, CameraError, GREEN_SCREEN, NATIVE, OBS_INPUT, PhoneControls, Stopped, run_stream, sleep_pc_display
 
 
 def run_window():
@@ -15,8 +18,8 @@ def run_window():
 
     window = tk.Tk()
     window.title("Reno USB Camera")
-    window.geometry("640x650")
-    window.minsize(570, 625)
+    window.geometry("655x660")
+    window.minsize(595, 635)
     window.configure(background="#eef1f5")
     content = tk.Frame(window, bg="#eef1f5", padx=26, pady=23)
     content.pack(fill="both", expand=True)
@@ -30,10 +33,17 @@ def run_window():
     capture_row = tk.Frame(content, bg="#eef1f5")
     capture_row.pack(anchor="w", pady=(8, 0))
     tk.Label(capture_row, text="Capture mode", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(0, 8))
-    profiles = {"Camera · 4K60": NATIVE, "Green screen · 1080p30": GREEN_SCREEN}
+    native_mode = "Camera · 4K60"
+    framed_mode = "Camera · 1080p30"
+    profiles = {native_mode: NATIVE, framed_mode: CAMERA, "Green screen · 1080p30": GREEN_SCREEN}
     capture_mode = tk.StringVar(value=next(iter(profiles)))
     capture_picker = ttk.Combobox(capture_row, textvariable=capture_mode, state="readonly", width=24, values=tuple(profiles))
     capture_picker.pack(side="left")
+    tk.Label(capture_row, text="Frame", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(12, 8))
+    shapes = {"Landscape 16:9": "landscape", "Portrait 9:16": "portrait", "Square 1:1": "square"}
+    shape = tk.StringVar(value=next(iter(shapes)))
+    shape_picker = ttk.Combobox(capture_row, textvariable=shape, state="readonly", width=16, values=tuple(shapes))
+    shape_picker.pack(side="left")
     row = tk.Frame(content, bg="#eef1f5")
     row.pack(anchor="w", pady=(8, 8))
     output = tk.StringVar(value="Windows webcam")
@@ -47,19 +57,22 @@ def run_window():
     viewport = tk.Frame(content, height=278, background="#102538")
     viewport.pack(fill="x", pady=(0, 7))
     viewport.pack_propagate(False)
-    frame_view = tk.Label(viewport, text="Waiting for the camera", font=("Segoe UI", 11),
-                          background="#102538", foreground="#eef1f5")
-    frame_view.pack(expand=True)
+    frame_view = PreviewCanvas(viewport, lambda value: set_framing(value))
+    frame_view.pack(expand=True, fill="both")
 
-    crop_amount = tk.DoubleVar(value=100)
-    crop_caption = tk.StringVar(value="Center crop · 100%")
     crop_row = tk.Frame(content, bg="#eef1f5")
     crop_row.pack(fill="x", pady=(2, 7))
-    tk.Label(crop_row, textvariable=crop_caption, font=("Segoe UI", 10), fg="#102538",
-             bg="#eef1f5", width=19, anchor="w").pack(side="left")
-    crop_slider = ttk.Scale(crop_row, from_=40, to=100, variable=crop_amount, state="disabled",
-                            command=lambda value: crop_caption.set(f"Center crop · {round(float(value))}%"))
-    crop_slider.pack(side="left", expand=True, fill="x", padx=(0, 8))
+    angle = tk.StringVar(value="0°")
+    turn_left = ttk.Button(crop_row, text="Rotate left", command=lambda: rotate(-1))
+    turn_left.pack(side="left")
+    tk.Label(crop_row, textvariable=angle, font=("Segoe UI", 10), fg="#102538",
+             bg="#eef1f5", width=5).pack(side="left")
+    turn_right = ttk.Button(crop_row, text="Rotate right", command=lambda: rotate(1))
+    turn_right.pack(side="left", padx=(0, 14))
+    edit_crop = ttk.Button(crop_row, text="Edit square crop",
+                           command=lambda: set_framing(replace(framing, editing=not framing.editing)))
+    reset_crop = ttk.Button(crop_row, text="Reset square",
+                            command=lambda: set_framing(Framing(framing.quarter_turns, editing=True)))
     screen_controls = tk.Frame(content, bg="#eef1f5")
     screen_controls.pack(fill="x", pady=(1, 7))
 
@@ -69,40 +82,61 @@ def run_window():
     closing = False
     failed = False
     live = False
-    dragging_crop = False
+    framing = Framing()
+
+    def selected_profile():
+        return profiles[capture_mode.get()].with_shape(shapes[shape.get()])
 
     def set_live(value):
         nonlocal live
         live = value
         state = "normal" if value else "disabled"
-        for widget in (crop_slider, reset_crop, phone_screen, pc_screen):
+        for widget in (phone_screen, pc_screen):
             widget.config(state=state)
+        refresh_framing()
 
     def refresh_preview():
         if show_preview.get() and job is not None and job.is_alive():
             display.enabled.set()
-            frame_view.config(text="Waiting for the camera", image="")
+            frame_view.show_message("Waiting for the camera")
         else:
             display.enabled.clear()
             display.clear()
             label = "Preview hidden" if not show_preview.get() else "Waiting for the camera"
-            frame_view.config(text=label, image="")
-        frame_view.image = None
+            frame_view.show_message(label)
+        refresh_framing()
 
-    def apply_crop(_event=None):
-        nonlocal dragging_crop
-        dragging_crop = False
+    def refresh_framing():
+        angle.set(f"{framing.quarter_turns * 90}°")
+        frame_view.set_framing(framing)
+        for button in (turn_left, turn_right):
+            button.config(state="normal" if job is None or (live and capture_mode.get() != native_mode) else "disabled")
+        if selected_profile().shape == "square":
+            if not edit_crop.winfo_manager():
+                edit_crop.pack(side="left", padx=(0, 8))
+            edit_crop.config(text="Apply crop" if framing.editing else "Edit square crop",
+                             state="normal" if live and (show_preview.get() or framing.editing) else "disabled")
+        else:
+            edit_crop.pack_forget()
+        if live and framing.editing:
+            if not reset_crop.winfo_manager():
+                reset_crop.pack(side="left")
+        else:
+            reset_crop.pack_forget()
+        change_output(None)
+
+    def set_framing(value):
+        nonlocal framing
+        framing = value
+        refresh_framing()
         if live and controls:
-            controls.crop(round(crop_amount.get()))
+            controls.frame(framing)
 
-    def begin_crop(_event):
-        nonlocal dragging_crop
-        dragging_crop = live
-
-    def restore_crop():
-        crop_amount.set(100)
-        crop_caption.set("Center crop · 100%")
-        apply_crop()
+    def rotate(direction):
+        if capture_mode.get() == native_mode:
+            capture_mode.set(framed_mode)
+            change_profile(None)
+        set_framing(framing.rotate(direction))
 
     def turn_off_pc():
         def sleep():
@@ -114,10 +148,10 @@ def run_window():
         status.set("Turning off the PC screen. Move the mouse or press a key to wake it.")
         window.after(850, sleep)
 
-    def worker(direct_obs, phone_controls, profile):
+    def worker(direct_obs, phone_controls, profile, initial):
         try:
             run_stream(stop, lambda message: events.put(("status", message)), direct_obs=direct_obs,
-                       controls=phone_controls, display=display, profile=profile)
+                       controls=phone_controls, display=display, profile=profile, framing=initial)
         except Stopped:
             pass
         except (CameraError, CudaError, OSError, ValueError, subprocess.SubprocessError, av.FFmpegError) as error:
@@ -137,10 +171,11 @@ def run_window():
         stop_button.config(state="normal")
         outputs.config(state="disabled")
         capture_picker.config(state="disabled")
+        shape_picker.config(state="disabled")
         display.error = None
         display.next_frame = 0.0
         controls = PhoneControls(lambda kind, value: events.put((kind, value)))
-        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls, profiles[capture_mode.get()]))
+        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls, selected_profile(), framing))
         job.start()
         refresh_preview()
 
@@ -159,7 +194,7 @@ def run_window():
             window.destroy()
 
     def poll():
-        nonlocal failed, job
+        nonlocal failed, job, framing
         while not events.empty():
             kind, message = events.get()
             if kind == "error":
@@ -169,13 +204,12 @@ def run_window():
                 status.set(message)
             elif kind == "notice":
                 status.set(message)
-            elif kind == "crop" and not stop.is_set():
+            elif kind == "framing" and not stop.is_set():
+                framing = message
                 set_live(True)
-                if not dragging_crop:
-                    crop_amount.set(message)
-                    crop_caption.set(f"Center crop · {message}%")
             elif kind == "done":
                 job = None
+                framing = replace(framing, editing=False)
                 if closing:
                     window.destroy()
                     return
@@ -183,21 +217,21 @@ def run_window():
                 stop_button.config(state="disabled")
                 outputs.config(state="readonly")
                 capture_picker.config(state="readonly")
+                shape_picker.config(state="readonly")
                 set_live(False)
                 refresh_preview()
                 if not failed:
                     status.set("Camera stopped.")
         if display.enabled.is_set():
             if display.error:
-                frame_view.config(text="PC preview unavailable", image="")
+                frame_view.show_message("PC preview unavailable")
             else:
                 try:
                     data = display.images.get_nowait()
                 except queue.Empty:
                     pass
                 else:
-                    frame_view.image = tk.PhotoImage(data=data, format="PPM")
-                    frame_view.config(image=frame_view.image, text="")
+                    frame_view.show_frame(data)
         window.after(60, poll)
 
     start_button = ttk.Button(row, text="Start camera", command=start)
@@ -220,20 +254,33 @@ def run_window():
             copy_button.pack_forget()
         if profiles[capture_mode.get()] == GREEN_SCREEN:
             hint.set(hint.get() + " Adjust the key and edges on the phone.")
+        elif capture_mode.get() == native_mode:
+            hint.set(hint.get() + " Choose a 1080p30 mode for crop or rotation.")
+        if framing.editing:
+            hint.set("Drag inside the square to move it or drag a corner to resize. Apply crop to finish.")
 
     def change_profile(event):
-        profile = profiles[capture_mode.get()]
+        if capture_mode.get() == native_mode:
+            shape.set(next(iter(shapes)))
+            if framing.quarter_turns:
+                set_framing(Framing())
+        profile = selected_profile()
         width, height = profile.size
         profile_info.set(f"Front camera · {width} × {height} · {profile.fps} fps target")
-        change_output(event)
+        refresh_framing()
+
+    def change_shape(event):
+        selected = selected_profile().shape
+        if selected != "landscape" and capture_mode.get() == native_mode:
+            capture_mode.set(framed_mode)
+        if selected != "square" and framing.quarter_turns % 2 != int(selected == "portrait"):
+            set_framing(framing.rotate(1 if selected == "portrait" else -1))
+        refresh_framing()
+        change_profile(event)
 
     outputs.bind("<<ComboboxSelected>>", change_output)
     capture_picker.bind("<<ComboboxSelected>>", change_profile)
-    crop_slider.bind("<ButtonPress-1>", begin_crop, add="+")
-    crop_slider.bind("<ButtonRelease-1>", apply_crop, add="+")
-    crop_slider.bind("<KeyRelease>", apply_crop, add="+")
-    reset_crop = ttk.Button(crop_row, text="Reset crop", state="disabled", command=restore_crop)
-    reset_crop.pack(side="left")
+    shape_picker.bind("<<ComboboxSelected>>", change_shape)
     tk.Checkbutton(screen_controls, text="Show PC preview", variable=show_preview, command=refresh_preview,
                    background="#eef1f5", activebackground="#eef1f5").pack(side="left", padx=(0, 10))
     phone_screen = ttk.Button(screen_controls, text="Phone screen off", state="disabled",
@@ -244,6 +291,7 @@ def run_window():
     tk.Label(content, textvariable=hint, wraplength=530, justify="left", font=("Segoe UI", 10),
              fg="#405466", bg="#eef1f5").pack(anchor="w")
     window.protocol("WM_DELETE_WINDOW", close)
+    refresh_framing()
     window.after(80, poll)
     window.mainloop()
 

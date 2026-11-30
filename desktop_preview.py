@@ -30,10 +30,16 @@ class DesktopPreview:
         self.next_frame = now + 1 / 15
         return True
 
+    @classmethod
+    def fit(cls, width, height):
+        scale = min(cls.WIDTH / width, cls.HEIGHT / height)
+        return round(width * scale), round(height * scale)
+
     def image(self, rgb):
         if not self.enabled.is_set():
             return
-        data = f"P6\n{self.WIDTH} {self.HEIGHT}\n255\n".encode("ascii") + rgb.tobytes()
+        height, width = rgb.shape[:2]
+        data = f"P6\n{width} {height}\n255\n".encode("ascii") + rgb.tobytes()
         self.clear()
         self.images.put_nowait(data)
         self.count += 1
@@ -41,12 +47,16 @@ class DesktopPreview:
     def from_nv12(self, y, uv):
         if not self.is_due():
             return
-        # Take a small view of the webcam buffer that already received the full frame.
-        step = y.shape[1] // self.WIDTH
-        y = 298 * (y[::step, ::step].astype(np.int32) - 16)
-        u = uv[::step // 2, ::step].astype(np.int32) - 128
-        v = uv[::step // 2, 1::step].astype(np.int32) - 128
-        rgb = np.empty((self.HEIGHT, self.WIDTH, 3), dtype=np.uint8)
+        # Read thumbnail pixels from the same NV12 buffer already published to the webcam.
+        height, width = y.shape
+        thumb_width, thumb_height = self.fit(width, height)
+        cols = np.arange(thumb_width) * width // thumb_width
+        rows = (np.arange(thumb_height) * height // thumb_height)[:, None]
+        chroma_cols = cols & ~1
+        y = 298 * (y[rows, cols].astype(np.int32) - 16)
+        u = uv[rows // 2, chroma_cols].astype(np.int32) - 128
+        v = uv[rows // 2, chroma_cols + 1].astype(np.int32) - 128
+        rgb = np.empty((thumb_height, thumb_width, 3), dtype=np.uint8)
         rgb[..., 0] = np.clip((y + 459 * v + 128) >> 8, 0, 255)
         rgb[..., 1] = np.clip((y - 55 * u - 136 * v + 128) >> 8, 0, 255)
         rgb[..., 2] = np.clip((y + 541 * u + 128) >> 8, 0, 255)
@@ -55,9 +65,10 @@ class DesktopPreview:
     def from_frame(self, frame):
         if not self.is_due():
             return
-        rgb = frame.reformat(width=self.WIDTH, height=self.HEIGHT, format="rgb24", threads=2)
+        width, height = self.fit(frame.width, frame.height)
+        rgb = frame.reformat(width=width, height=height, format="rgb24", threads=2)
         plane = rgb.planes[0]
-        view = np.ndarray((self.HEIGHT, self.WIDTH, 3), dtype=np.uint8, buffer=plane,
+        view = np.ndarray((height, width, 3), dtype=np.uint8, buffer=plane,
                           strides=(plane.line_size, 3, 1))
         self.image(view)
 

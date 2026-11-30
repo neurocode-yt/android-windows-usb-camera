@@ -49,7 +49,7 @@ public final class CameraStreamService extends Service {
     private static final String CHANNEL = "usb-camera";
     private static final String STOP = "org.usbcamera.renolink.STOP";
     private static final int NOTIFICATION_ID = 1;
-    private static final int CROP = 1;
+    private static final int FRAMING = 1;
     private static final int PHONE_SLEEP = 2;
     private static final int PHONE_PREVIEW = 3;
     private static final long CONTROL = -1L;
@@ -59,6 +59,9 @@ public final class CameraStreamService extends Service {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final IBinder binder = new LocalBinder();
     private volatile CaptureProfile profile = CaptureProfile.NATIVE;
+    private Framing.Shape shape = Framing.Shape.LANDSCAPE;
+    private int width;
+    private int height;
     private volatile ChromaSettings chroma = ChromaSettings.DEFAULT;
     private PhonePreview preview;
     private volatile ChromaRenderer renderer;
@@ -73,17 +76,16 @@ public final class CameraStreamService extends Service {
     private byte[] payload = new byte[256 * 1024];
     private byte[] codecConfig;
     private boolean sentConfig;
-    private CaptureRequest.Builder capture;
     private PowerManager.WakeLock wakeLock;
     private boolean started;
     private boolean foreground;
     private volatile boolean live;
-    private volatile int crop = 100;
+    private volatile Framing framing = Framing.DEFAULT;
     private volatile String message = "Waiting for Windows…";
     private Listener listener;
 
     interface Listener {
-        void changed(String message, boolean live, int crop);
+        void changed(String message, boolean live, Framing framing);
     }
 
     final class LocalBinder extends Binder {
@@ -114,7 +116,12 @@ public final class CameraStreamService extends Service {
         }
         started = true;
         profile = CaptureProfile.fromWire(intent.getStringExtra("profile"));
-        preview = new PhonePreview(profile.width, profile.height, this::onPreviewRendered);
+        shape = canFrame() ? Framing.Shape.fromWire(intent.getStringExtra("shape")) : Framing.Shape.LANDSCAPE;
+        width = shape.width(profile);
+        height = shape.height(profile);
+        framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false)
+                : Framing.DEFAULT;
+        preview = new PhonePreview(width, height, this::onPreviewRendered);
         try {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
             foreground = true;
@@ -142,10 +149,13 @@ public final class CameraStreamService extends Service {
 
     void setListener(Listener value) {
         listener = value;
-        if (value != null) value.changed(message, live, crop);
+        if (value != null) value.changed(message, live, framing);
     }
 
     boolean isChromaMode() { return profile.chroma; }
+    boolean canFrame() { return profile != CaptureProfile.NATIVE; }
+    boolean isSquare() { return shape == Framing.Shape.SQUARE; }
+    float aspect() { return width > 0 && height > 0 ? (float) width / height : 16f / 9; }
 
     ChromaSettings chromaSettings() { return chroma; }
 
@@ -159,7 +169,7 @@ public final class CameraStreamService extends Service {
         message = text;
         live = streaming;
         ui.post(() -> {
-            if (listener != null) listener.changed(message, live, crop);
+            if (listener != null) listener.changed(message, live, framing);
         });
     }
 
@@ -181,8 +191,8 @@ public final class CameraStreamService extends Service {
 
     private void onPreviewRendered() { handler.post(() -> control(PHONE_PREVIEW, 1)); }
 
-    void setCrop(int percent) {
-        handler.post(() -> applyCrop(percent));
+    void setFraming(Framing value) {
+        handler.post(() -> applyFraming(value));
     }
 
     void sleepPhone() {
@@ -239,13 +249,10 @@ public final class CameraStreamService extends Service {
                         @Override public void onOpened(CameraDevice device) {
                             if (closed.get()) { device.close(); return; }
                             camera = device;
-                            if (renderer == null) {
-                                configureCamera(encoderSurface);
-                            } else {
-                                renderer.start(input -> handler.post(() -> {
+                            if (renderer == null) configureCamera(encoderSurface);
+                            else renderer.start(input -> handler.post(() -> {
                                     if (!closed.get()) configureCamera(input);
                                 }));
-                            }
                         }
                         @Override public void onDisconnected(CameraDevice device) { device.close(); close("Camera disconnected"); }
                         @Override public void onError(CameraDevice device, int error) { device.close(); close("Camera error " + error); }
@@ -257,8 +264,8 @@ public final class CameraStreamService extends Service {
             DataInputStream input = new DataInputStream(socket.getInputStream());
             while (!closed.get()) {
                 int command = input.readUnsignedByte();
-                int value = input.readUnsignedShort();
-                if (command == CROP) handler.post(() -> applyCrop(value));
+                int value = input.readInt();
+                if (command == FRAMING && value >>> 30 == 0) handler.post(() -> applyFraming(Framing.unpack(value)));
             }
         } catch (IOException error) {
             handler.post(() -> close("USB camera disconnected"));
@@ -278,9 +285,9 @@ public final class CameraStreamService extends Service {
                 peer.setSoTimeout(0);
                 peer.setSendBufferSize(1024 * 1024);
                 DataOutputStream stream = new DataOutputStream(peer.getOutputStream());
-                stream.writeInt(0x524e4f33); // RNO3
-                stream.writeInt(profile.width);
-                stream.writeInt(profile.height);
+                stream.writeInt(0x524e4f34); // RNO4
+                stream.writeInt(width);
+                stream.writeInt(height);
                 stream.writeInt(realTime ? 1 : 0);
                 stream.writeLong(SystemClock.elapsedRealtimeNanos());
                 stream.flush();
@@ -297,13 +304,13 @@ public final class CameraStreamService extends Service {
             if (candidate.isEncoder() && candidate.isHardwareAccelerated()
                     && Arrays.asList(candidate.getSupportedTypes()).contains(MIME)
                     && candidate.getCapabilitiesForType(MIME).getVideoCapabilities()
-                            .areSizeAndRateSupported(profile.width, profile.height, profile.fps)) {
+                            .areSizeAndRateSupported(width, height, profile.fps)) {
                 encoder = MediaCodec.createByCodecName(candidate.getName());
                 break;
             }
         }
         if (encoder == null) throw new IOException("Hardware HEVC is unavailable for the selected capture mode");
-        MediaFormat format = MediaFormat.createVideoFormat(MIME, profile.width, profile.height);
+        MediaFormat format = MediaFormat.createVideoFormat(MIME, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, profile.fps);
         format.setInteger(MediaFormat.KEY_BIT_RATE, profile.bitrate);
@@ -355,8 +362,9 @@ public final class CameraStreamService extends Service {
         encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         encoderSurface = encoder.createInputSurface();
         encoder.start();
-        if (profile.chroma) {
-            renderer = new ChromaRenderer(encoderSurface, profile.width, profile.height, chroma,
+        if (canFrame()) {
+            renderer = new ChromaRenderer(encoderSurface, width, height, profile.width, profile.height, shape,
+                    profile.chroma ? chroma : ChromaSettings.DEFAULT.disabled(), framing,
                     reason -> handler.post(() -> close(reason)));
         }
     }
@@ -364,13 +372,11 @@ public final class CameraStreamService extends Service {
     private void configureCamera(Surface input) {
         try {
             CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-            capture = builder;
             builder.addTarget(input);
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(profile.fps, profile.fps));
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
             builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
-            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 100f / crop);
             CaptureRequest request = builder.build();
 
             OutputConfiguration output = new OutputConfiguration(input);
@@ -383,7 +389,7 @@ public final class CameraStreamService extends Service {
                     try {
                         session.setRepeatingRequest(request, null, handler);
                         updateUi(profile.chroma ? "Green screen · 1080p30 is live" : "Front camera is live", true);
-                        control(CROP, crop);
+                        control(FRAMING, framing.pack());
                     } catch (Exception error) {
                         close(error.toString());
                     }
@@ -401,28 +407,19 @@ public final class CameraStreamService extends Service {
         }
     }
 
-    private void applyCrop(int percent) {
-        if (closed.get()) return;
-        int updated = Math.max(40, Math.min(100, percent));
-        if (updated == crop) return;
-        try {
-            if (capture != null && session != null) {
-                capture.set(CaptureRequest.CONTROL_ZOOM_RATIO, 100f / updated);
-                session.setRepeatingRequest(capture.build(), null, handler);
-            }
-            crop = updated;
-            updateUi(message, live);
-            control(CROP, crop);
-        } catch (Exception error) {
-            Log.w(TAG, "Unable to apply crop", error);
-            control(CROP, crop);
-        }
+    private void applyFraming(Framing value) {
+        if (closed.get() || !canFrame()) return;
+        framing = isSquare() ? value : value.edit(false);
+        if (renderer != null) renderer.update(framing);
+        updateUi(message, live);
+        control(FRAMING, framing.pack());
     }
 
     private void control(int command, int value) {
         if (output == null || closed.get()) return;
         try {
-            send(new byte[]{(byte) command, (byte) (value >> 8), (byte) value}, 3, CONTROL);
+            send(new byte[]{(byte) command, (byte) (value >>> 24), (byte) (value >>> 16), (byte) (value >>> 8),
+                    (byte) value}, 5, CONTROL);
         } catch (IOException error) {
             close(error.toString());
         }

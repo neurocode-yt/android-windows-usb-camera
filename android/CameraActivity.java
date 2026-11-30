@@ -26,7 +26,6 @@ import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -35,13 +34,18 @@ public final class CameraActivity extends Activity {
     private CameraStreamService service;
     private boolean bound;
     private boolean started;
-    private boolean draggingCrop;
     private Surface surface;
     private SurfaceView preview;
     private CheckBox showPreview;
     private TextView status;
-    private TextView cropLabel;
-    private SeekBar crop;
+    private CropOverlay crop;
+    private Framing framing = Framing.DEFAULT;
+    private float aspect = 16f / 9;
+    private boolean live;
+    private Button edit;
+    private Button left;
+    private Button right;
+    private TextView angle;
     private Button reset;
     private Button sleep;
     private Button stop;
@@ -61,7 +65,7 @@ public final class CameraActivity extends Activity {
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null;
-            updateState("Camera disconnected", false, 100);
+            updateState("Camera disconnected", false, Framing.DEFAULT);
         }
     };
 
@@ -71,7 +75,7 @@ public final class CameraActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(createControls());
         if (state != null) showPreview.setChecked(state.getBoolean("preview", true));
-        updateState("Waiting for Windows…", false, 100);
+        updateState("Waiting for Windows…", false, Framing.DEFAULT);
     }
 
     @Override
@@ -82,7 +86,9 @@ public final class CameraActivity extends Activity {
         if (!started && channel != null) {
             started = true;
             startForegroundService(target.putExtra("channel", channel)
-                    .putExtra("profile", getIntent().getStringExtra("profile")));
+                    .putExtra("profile", getIntent().getStringExtra("profile"))
+                    .putExtra("shape", getIntent().getStringExtra("shape"))
+                    .putExtra("framing", getIntent().getIntExtra("framing", Framing.DEFAULT.pack())));
         }
         if (!bound) bound = bindService(target, binding, 0);
     }
@@ -135,11 +141,13 @@ public final class CameraActivity extends Activity {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int width = MeasureSpec.getSize(widthSpec);
                 int height = MeasureSpec.getSize(heightSpec);
-                width = Math.min(width, height * 16 / 9);
-                setMeasuredDimension(width, width * 9 / 16);
+                width = Math.min(width, Math.round(height * aspect));
+                setMeasuredDimension(width, Math.round(width / aspect));
             }
         };
         viewport.addView(preview, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        crop = new CropOverlay(this, this::setFraming);
+        viewport.addView(crop, new FrameLayout.LayoutParams(-1, -1));
         preview.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder holder) {
                 surface = holder.getSurface();
@@ -168,7 +176,6 @@ public final class CameraActivity extends Activity {
             if (service != null) service.setChroma(value);
         }, this::pickBackground);
         chromaPanel.setVisibility(View.GONE);
-        controls.addView(chromaPanel);
 
         showPreview = new CheckBox(this);
         showPreview.setText("Show phone preview");
@@ -177,36 +184,27 @@ public final class CameraActivity extends Activity {
         showPreview.setOnCheckedChangeListener((button, checked) -> {
             preview.setVisibility(checked ? View.VISIBLE : View.INVISIBLE);
             connectPreview();
+            refreshFraming();
         });
         controls.addView(showPreview);
 
-        LinearLayout cropRow = new LinearLayout(this);
-        cropRow.setGravity(Gravity.CENTER_VERTICAL);
-        cropLabel = label("Center crop · 100%", 14);
-        cropRow.addView(cropLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        reset = button("Reset crop", () -> {
-            if (service != null) service.setCrop(100);
-        });
-        cropRow.addView(reset);
-        controls.addView(cropRow);
-        crop = new SeekBar(this);
-        crop.setContentDescription("Center crop retained area");
-        crop.setMin(40);
-        crop.setMax(100);
-        crop.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar bar) { draggingCrop = true; }
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                if (fromUser) {
-                    showCrop(value);
-                    if (!draggingCrop && service != null) service.setCrop(value);
-                }
-            }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                draggingCrop = false;
-                if (service != null) service.setCrop(bar.getProgress());
-            }
-        });
-        controls.addView(crop);
+        LinearLayout turns = new LinearLayout(this);
+        turns.setGravity(Gravity.CENTER_VERTICAL);
+        left = button("Rotate left", () -> setFraming(framing.rotate(-1)));
+        right = button("Rotate right", () -> setFraming(framing.rotate(1)));
+        angle = label("0°", 14);
+        angle.setGravity(Gravity.CENTER);
+        turns.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        turns.addView(angle, new LinearLayout.LayoutParams(dp(48), -2));
+        turns.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
+        controls.addView(turns);
+        LinearLayout cropActions = new LinearLayout(this);
+        edit = button("Edit square crop", () -> setFraming(framing.edit(!framing.editing())));
+        reset = button("Reset square", () -> setFraming(new Framing(framing.quarterTurns(), true, .5f, .5f, 1)));
+        cropActions.addView(edit, new LinearLayout.LayoutParams(0, -2, 1));
+        cropActions.addView(reset, new LinearLayout.LayoutParams(0, -2, 1));
+        controls.addView(cropActions);
+        controls.addView(chromaPanel);
 
         LinearLayout actions = new LinearLayout(this);
         sleep = button("Phone screen off", () -> {
@@ -264,20 +262,39 @@ public final class CameraActivity extends Activity {
         if (service != null) service.setPreviewSurface(showPreview.isChecked() ? surface : null);
     }
 
-    private void updateState(String text, boolean live, int value) {
+    private void updateState(String text, boolean live, Framing value) {
+        this.live = live;
         status.setText(text);
         chromaPanel.setVisibility(live && service != null && service.isChromaMode() ? View.VISIBLE : View.GONE);
         sleep.setEnabled(live);
         stop.setEnabled(live);
-        crop.setEnabled(live);
-        reset.setEnabled(live);
-        if (!draggingCrop) {
-            crop.setProgress(value);
-            showCrop(value);
+        if (service != null && aspect != service.aspect()) {
+            aspect = service.aspect();
+            preview.requestLayout();
         }
+        framing = value;
+        refreshFraming();
     }
 
-    private void showCrop(int value) { cropLabel.setText("Center crop · " + value + "%"); }
+    private void refreshFraming() {
+        boolean square = live && service != null && service.isSquare();
+        crop.show(framing, square && framing.editing() && showPreview.isChecked());
+        edit.setVisibility(square ? View.VISIBLE : View.GONE);
+        edit.setEnabled(showPreview.isChecked() || framing.editing());
+        edit.setText(framing.editing() ? "Apply crop" : "Edit square crop");
+        reset.setVisibility(square && framing.editing() ? View.VISIBLE : View.GONE);
+        boolean rotation = live && service != null && service.canFrame();
+        left.setEnabled(rotation);
+        right.setEnabled(rotation);
+        angle.setText(framing.quarterTurns() * 90 + "°");
+    }
+
+    private void setFraming(Framing value) {
+        if (!live || service == null) return;
+        framing = value;
+        refreshFraming();
+        service.setFraming(value);
+    }
 
     private TextView label(String text, float size) {
         TextView view = new TextView(this);

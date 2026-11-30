@@ -15,7 +15,7 @@ import time
 import winreg
 from collections import deque
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 import av
@@ -25,6 +25,7 @@ from av.video.reformatter import VideoReformatter
 
 from cuda_copy import CudaCopy, CudaError
 from desktop_preview import ObsPreview
+from framing import Framing
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -34,9 +35,9 @@ PACKAGE = "org.usbcamera.renolink"
 COMPONENT = f"{PACKAGE}/.CameraActivity"
 HANDSHAKE = struct.Struct(">4sIIIQ")
 FRAME_HEADER = struct.Struct(">IQQ")
-CONTROL = struct.Struct(">BH")
+CONTROL = struct.Struct(">BI")
 CONTROL_PTS = (1 << 64) - 1
-CROP = 1
+FRAMING = 1
 PHONE_SLEEP = 2
 PHONE_PREVIEW = 3
 US = Fraction(1, 1_000_000)
@@ -49,9 +50,17 @@ class CaptureProfile:
     token: str
     size: tuple[int, int]
     fps: int
+    shape: str = "landscape"
+
+    def with_shape(self, shape):
+        long_edge, short_edge = max(self.size), min(self.size)
+        sizes = {"landscape": (long_edge, short_edge), "portrait": (short_edge, long_edge),
+                 "square": (short_edge, short_edge)}
+        return replace(self, size=sizes[shape], shape=shape)
 
 
 NATIVE = CaptureProfile("native", (3840, 2160), 60)
+CAMERA = CaptureProfile("camera", (1920, 1080), 30)
 GREEN_SCREEN = CaptureProfile("chroma", (1920, 1080), 30)
 
 
@@ -143,7 +152,7 @@ def connect(port, token, stopped, profile):
                 sock.close()
             raise
         magic, width, height, _flags, phone_clock = HANDSHAKE.unpack(packet)
-        if magic != b"RNO3" or (width, height) != profile.size:
+        if magic != b"RNO4" or (width, height) != profile.size:
             sock.close()
             raise CameraError("Unexpected camera stream. Reinstall the supplied Android APK.")
         offset = (before + after) // 2 - phone_clock
@@ -273,8 +282,8 @@ class PhoneControls:
         self.pending = queue.SimpleQueue()
         self.sleeping = threading.Event()
 
-    def crop(self, value):
-        self.pending.put((CROP, max(40, min(100, int(value)))))
+    def frame(self, value):
+        self.pending.put((FRAMING, value.pack()))
 
     def sleep(self):
         self.pending.put((PHONE_SLEEP, 0))
@@ -302,7 +311,7 @@ class PhoneControls:
                 return
             if command == PHONE_SLEEP:
                 self.sleep_phone(executable)
-            elif command == CROP:
+            elif command == FRAMING:
                 sock.sendall(CONTROL.pack(command, value))
 
     def receive(self, data, executable):
@@ -311,13 +320,16 @@ class PhoneControls:
         command, value = CONTROL.unpack(data)
         if command == PHONE_SLEEP:
             self.sleep_phone(executable)
-        elif command == CROP and 40 <= value <= 100:
-            self.state_changed("crop", value)
+        elif command == FRAMING and value >> 30 == 0:
+            self.state_changed("framing", Framing.unpack(value))
         elif command == PHONE_PREVIEW and value in (0, 1):
             self.state_changed("phone_preview", bool(value))
 
 
-def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None, profile=NATIVE):
+def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None,
+               profile=NATIVE, framing=Framing()):
+    if profile.token == NATIVE.token and (profile.shape != "landscape" or framing.quarter_turns):
+        raise CameraError("Choose a 1080p30 mode for crop, portrait, or rotation.")
     executable = find_adb()
     port = None
     launched = False
@@ -328,7 +340,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 4:
+            if not version or int(version[1]) < 6:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
@@ -345,7 +357,8 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
             token = secrets.token_hex(16)
             port = int(adb(executable, "forward", "tcp:0", f"localabstract:renolink-{token}").splitlines()[-1])
             response = adb(executable, "shell", "am", "start", "-W", "-S", "-n", COMPONENT,
-                           "--es", "channel", token, "--es", "profile", profile.token)
+                           "--es", "channel", token, "--es", "profile", profile.token, "--es", "shape", profile.shape,
+                           "--ei", "framing", str(replace(framing, editing=False).pack()))
             launched = True
             if "Error:" in response or "Exception" in response:
                 raise CameraError(response)
