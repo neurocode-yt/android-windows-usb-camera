@@ -10,12 +10,11 @@ $distribution = Join-Path $PSScriptRoot 'dist\Reno USB Camera'
 $source = Join-Path $distribution 'source'
 $android = Join-Path $source 'android'
 New-Item -ItemType Directory -Path $distribution, $source, $android -Force | Out-Null
-foreach ($file in 'reno_camera.py','cuda_copy.py','Launcher.cs','requirements.txt','Build-Android.ps1','Build-Windows.ps1','LICENSE') {
+foreach ($file in 'reno_camera.py','desktop_ui.py','desktop_preview.py','cuda_copy.py','Launcher.cs','requirements.txt','Build-Android.ps1','Build-Windows.ps1','LICENSE') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $source
 }
-foreach ($file in 'AndroidManifest.xml','CameraActivity.java') {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "android\$file") -Destination $android
-}
+$androidSources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'android') -File
+Copy-Item -LiteralPath $androidSources.FullName -Destination $android
 $readme = Join-Path $PSScriptRoot 'README.md'
 if (Test-Path -LiteralPath $readme) { Copy-Item -LiteralPath $readme -Destination $distribution }
 Copy-Item -LiteralPath $Apk -Destination (Join-Path $distribution 'Reno USB Camera.apk')
