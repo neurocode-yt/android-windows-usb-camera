@@ -43,11 +43,6 @@ record Framing(int quarterTurns, boolean editing, float x, float y, float size) 
         return this;
     }
 
-    Framing turnIn(Shape shape, int direction) {
-        Framing turned = rotate(direction);
-        return shape == Shape.SQUARE ? turned : turned.rotate(direction);
-    }
-
     int pack() {
         return (Math.round(size * SCALE) << 21) | (Math.round(y * SCALE) << 12)
                 | (Math.round(x * SCALE) << 3) | (editing ? 4 : 0) | quarterTurns;

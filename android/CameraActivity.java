@@ -291,15 +291,11 @@ public final class CameraActivity extends Activity {
         reset.setVisibility(square && framing.editing() ? View.VISIBLE : View.GONE);
         boolean rotation = live && service != null && service.canFrame();
         left.setEnabled(rotation);
-        right.setVisibility(square ? View.VISIBLE : View.GONE);
         right.setEnabled(rotation);
-        left.setText(square ? "Rotate left" : "Turn 180°");
         angle.setText(framing.quarterTurns() * 90 + "°");
     }
 
-    private void rotate(int direction) {
-        if (service != null) setFraming(framing.turnIn(service.shape(), direction));
-    }
+    private void rotate(int direction) { setFraming(framing.rotate(direction)); }
 
     private void setFraming(Framing value) {
         if (!live || service == null) return;

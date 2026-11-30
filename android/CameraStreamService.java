@@ -69,6 +69,7 @@ public final class CameraStreamService extends Service {
     private volatile LocalServerSocket server;
     private volatile LocalSocket connection;
     private CameraDevice camera;
+    private boolean supportsUnrotatedCapture;
     private CameraCaptureSession session;
     private MediaCodec encoder;
     private Surface encoderSurface;
@@ -155,7 +156,6 @@ public final class CameraStreamService extends Service {
     boolean isChromaMode() { return profile.chroma; }
     boolean canFrame() { return profile != CaptureProfile.NATIVE; }
     boolean isSquare() { return shape == Framing.Shape.SQUARE; }
-    Framing.Shape shape() { return shape; }
     int videoWidth() { return width; }
     int videoHeight() { return height; }
 
@@ -219,6 +219,9 @@ public final class CameraStreamService extends Service {
                     frontId = id;
                     realTime = Integer.valueOf(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME).equals(
                             characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
+                    int[] rotateModes = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_ROTATE_AND_CROP_MODES);
+                    supportsUnrotatedCapture = rotateModes != null && Arrays.stream(rotateModes)
+                            .anyMatch(mode -> mode == CaptureRequest.SCALER_ROTATE_AND_CROP_NONE);
                     break;
                 }
             }
@@ -375,6 +378,9 @@ public final class CameraStreamService extends Service {
         try {
             CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             builder.addTarget(input);
+            if (renderer != null && supportsUnrotatedCapture) {
+                builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, CaptureRequest.SCALER_ROTATE_AND_CROP_NONE);
+            }
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(profile.fps, profile.fps));
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
@@ -411,7 +417,7 @@ public final class CameraStreamService extends Service {
 
     private void applyFraming(Framing value) {
         if (closed.get() || !canFrame()) return;
-        framing = isSquare() ? value : value.edit(false).forShape(shape);
+        framing = isSquare() ? value : value.edit(false);
         if (renderer != null) renderer.update(framing);
         updateUi(message, live);
         control(FRAMING, framing.pack());

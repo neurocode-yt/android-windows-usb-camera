@@ -140,7 +140,9 @@ public final class ChromaGpuSmoke extends Instrumentation {
                 int[] cropped = drawQuadrants(source.get(), renderer, new Framing(0, false, .22f, .25f, .35f));
                 for (int color : cropped) near("off-center square fills the output", color, Color.GREEN);
             } else {
-                int[] flipped = drawQuadrants(source.get(), renderer, upright.turnIn(shape, 1));
+                int[] sideways = drawQuadrants(source.get(), renderer, upright.rotate(1));
+                for (int i = 1; i < 5; i++) near("landscape fits inside portrait", sideways[i], Color.BLACK);
+                int[] flipped = drawQuadrants(source.get(), renderer, upright.rotate(1).rotate(1));
                 near("portrait turn preserves top left", flipped[1], Color.RED);
                 near("portrait turn preserves top right", flipped[2], Color.WHITE);
                 near("portrait turn preserves bottom left", flipped[3], Color.GREEN);
