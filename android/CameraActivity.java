@@ -1,13 +1,19 @@
 package org.usbcamera.renolink;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.ColorSpace;
+import android.graphics.ImageDecoder;
 import android.graphics.Insets;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -19,10 +25,13 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 public final class CameraActivity extends Activity {
+    private static final int PICK_BACKGROUND = 32;
     private CameraStreamService service;
     private boolean bound;
     private boolean started;
@@ -36,10 +45,17 @@ public final class CameraActivity extends Activity {
     private Button reset;
     private Button sleep;
     private Button stop;
+    private ChromaPanel chromaPanel;
+    private Bitmap pendingBackground;
 
     private final ServiceConnection binding = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((CameraStreamService.LocalBinder) binder).service();
+            chromaPanel.load(service.chromaSettings());
+            if (pendingBackground != null) {
+                chromaPanel.setPhoto(pendingBackground);
+                pendingBackground = null;
+            }
             service.setListener(CameraActivity.this::updateState);
             connectPreview();
         }
@@ -65,7 +81,8 @@ public final class CameraActivity extends Activity {
         String channel = getIntent().getStringExtra("channel");
         if (!started && channel != null) {
             started = true;
-            startForegroundService(target.putExtra("channel", channel));
+            startForegroundService(target.putExtra("channel", channel)
+                    .putExtra("profile", getIntent().getStringExtra("profile")));
         }
         if (!bound) bound = bindService(target, binding, 0);
     }
@@ -104,11 +121,16 @@ public final class CameraActivity extends Activity {
         status = label("Waiting for Windows…", 16);
         layout.addView(status);
 
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        layout.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout viewport = new FrameLayout(this);
         viewport.setBackgroundColor(0xff102538);
-        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, 0, 1);
-        space.setMargins(0, dp(7), 0, dp(5));
-        layout.addView(viewport, space);
+        LinearLayout.LayoutParams space = landscape ? new LinearLayout.LayoutParams(0, -1, 1.45f)
+                : new LinearLayout.LayoutParams(-1, 0, 1);
+        space.setMargins(0, dp(7), landscape ? dp(10) : 0, dp(5));
+        body.addView(viewport, space);
         preview = new SurfaceView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int width = MeasureSpec.getSize(widthSpec);
@@ -130,6 +152,24 @@ public final class CameraActivity extends Activity {
             }
         });
 
+        ScrollView scroll = new ScrollView(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int heightLimit = getResources().getDisplayMetrics().heightPixels / 2;
+                super.onMeasure(widthSpec, landscape ? heightSpec
+                        : MeasureSpec.makeMeasureSpec(Math.min(heightLimit, MeasureSpec.getSize(heightSpec)), MeasureSpec.AT_MOST));
+            }
+        };
+        body.addView(scroll, landscape ? new LinearLayout.LayoutParams(0, -1, 1)
+                : new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(controls);
+        chromaPanel = new ChromaPanel(this, value -> {
+            if (service != null) service.setChroma(value);
+        }, this::pickBackground);
+        chromaPanel.setVisibility(View.GONE);
+        controls.addView(chromaPanel);
+
         showPreview = new CheckBox(this);
         showPreview.setText("Show phone preview");
         showPreview.setTextColor(0xff102538);
@@ -138,7 +178,7 @@ public final class CameraActivity extends Activity {
             preview.setVisibility(checked ? View.VISIBLE : View.INVISIBLE);
             connectPreview();
         });
-        layout.addView(showPreview);
+        controls.addView(showPreview);
 
         LinearLayout cropRow = new LinearLayout(this);
         cropRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -148,7 +188,7 @@ public final class CameraActivity extends Activity {
             if (service != null) service.setCrop(100);
         });
         cropRow.addView(reset);
-        layout.addView(cropRow);
+        controls.addView(cropRow);
         crop = new SeekBar(this);
         crop.setContentDescription("Center crop retained area");
         crop.setMin(40);
@@ -166,7 +206,7 @@ public final class CameraActivity extends Activity {
                 if (service != null) service.setCrop(bar.getProgress());
             }
         });
-        layout.addView(crop);
+        controls.addView(crop);
 
         LinearLayout actions = new LinearLayout(this);
         sleep = button("Phone screen off", () -> {
@@ -178,8 +218,46 @@ public final class CameraActivity extends Activity {
         });
         actions.addView(sleep, new LinearLayout.LayoutParams(0, -2, 1));
         actions.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
-        layout.addView(actions);
+        controls.addView(actions);
         return layout;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickBackground() {
+        Intent picker = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+        try {
+            startActivityForResult(picker, PICK_BACKGROUND);
+        } catch (ActivityNotFoundException unavailable) {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE), PICK_BACKGROUND);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_BACKGROUND || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), data.getData());
+        new Thread(() -> {
+            try {
+                Bitmap photo = ImageDecoder.decodeBitmap(source, (decoder, info, ignored) -> {
+                    int width = info.getSize().getWidth();
+                    int height = info.getSize().getHeight();
+                    float scale = Math.min(1f, 1920f / Math.max(width, height));
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
+                    decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+                });
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    if (service == null) pendingBackground = photo;
+                    else chromaPanel.setPhoto(photo);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> Toast.makeText(this, "Could not open that photo", Toast.LENGTH_SHORT).show());
+            }
+        }, "reno-background").start();
     }
 
     private void connectPreview() {
@@ -188,6 +266,7 @@ public final class CameraActivity extends Activity {
 
     private void updateState(String text, boolean live, int value) {
         status.setText(text);
+        chromaPanel.setVisibility(live && service != null && service.isChromaMode() ? View.VISIBLE : View.GONE);
         sleep.setEnabled(live);
         stop.setEnabled(live);
         crop.setEnabled(live);

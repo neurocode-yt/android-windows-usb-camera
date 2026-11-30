@@ -46,9 +46,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CameraStreamService extends Service {
     private static final String TAG = "RenoUsbCamera";
     private static final String MIME = MediaFormat.MIMETYPE_VIDEO_HEVC;
-    private static final int WIDTH = 3840;
-    private static final int HEIGHT = 2160;
-    private static final int FPS = 60;
     private static final String CHANNEL = "usb-camera";
     private static final String STOP = "org.usbcamera.renolink.STOP";
     private static final int NOTIFICATION_ID = 1;
@@ -61,14 +58,17 @@ public final class CameraStreamService extends Service {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final IBinder binder = new LocalBinder();
-    private final PhonePreview preview = new PhonePreview(WIDTH, HEIGHT, this::onPreviewRendered);
+    private volatile CaptureProfile profile = CaptureProfile.NATIVE;
+    private volatile ChromaSettings chroma = ChromaSettings.DEFAULT;
+    private PhonePreview preview;
+    private volatile ChromaRenderer renderer;
     private Handler handler;
     private volatile LocalServerSocket server;
     private volatile LocalSocket connection;
     private CameraDevice camera;
     private CameraCaptureSession session;
     private MediaCodec encoder;
-    private Surface surface;
+    private Surface encoderSurface;
     private DataOutputStream output;
     private byte[] payload = new byte[256 * 1024];
     private byte[] codecConfig;
@@ -113,6 +113,8 @@ public final class CameraStreamService extends Service {
             return START_NOT_STICKY;
         }
         started = true;
+        profile = CaptureProfile.fromWire(intent.getStringExtra("profile"));
+        preview = new PhonePreview(profile.width, profile.height, this::onPreviewRendered);
         try {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
             foreground = true;
@@ -143,6 +145,16 @@ public final class CameraStreamService extends Service {
         if (value != null) value.changed(message, live, crop);
     }
 
+    boolean isChromaMode() { return profile.chroma; }
+
+    ChromaSettings chromaSettings() { return chroma; }
+
+    void setChroma(ChromaSettings settings) {
+        chroma = settings;
+        ChromaRenderer active = renderer;
+        if (active != null) active.update(settings);
+    }
+
     private void updateUi(String text, boolean streaming) {
         message = text;
         live = streaming;
@@ -153,7 +165,7 @@ public final class CameraStreamService extends Service {
 
     void setPreviewSurface(Surface value) {
         handler.post(() -> {
-            if (closed.get()) return;
+            if (closed.get() || preview == null) return;
             preview.setSurface(value);
             if (value == null) {
                 control(PHONE_PREVIEW, 0);
@@ -227,7 +239,13 @@ public final class CameraStreamService extends Service {
                         @Override public void onOpened(CameraDevice device) {
                             if (closed.get()) { device.close(); return; }
                             camera = device;
-                            configureCamera();
+                            if (renderer == null) {
+                                configureCamera(encoderSurface);
+                            } else {
+                                renderer.start(input -> handler.post(() -> {
+                                    if (!closed.get()) configureCamera(input);
+                                }));
+                            }
                         }
                         @Override public void onDisconnected(CameraDevice device) { device.close(); close("Camera disconnected"); }
                         @Override public void onError(CameraDevice device, int error) { device.close(); close("Camera error " + error); }
@@ -261,8 +279,8 @@ public final class CameraStreamService extends Service {
                 peer.setSendBufferSize(1024 * 1024);
                 DataOutputStream stream = new DataOutputStream(peer.getOutputStream());
                 stream.writeInt(0x524e4f33); // RNO3
-                stream.writeInt(WIDTH);
-                stream.writeInt(HEIGHT);
+                stream.writeInt(profile.width);
+                stream.writeInt(profile.height);
                 stream.writeInt(realTime ? 1 : 0);
                 stream.writeLong(SystemClock.elapsedRealtimeNanos());
                 stream.flush();
@@ -278,16 +296,17 @@ public final class CameraStreamService extends Service {
         for (MediaCodecInfo candidate : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (candidate.isEncoder() && candidate.isHardwareAccelerated()
                     && Arrays.asList(candidate.getSupportedTypes()).contains(MIME)
-                    && candidate.getCapabilitiesForType(MIME).getVideoCapabilities().areSizeAndRateSupported(WIDTH, HEIGHT, FPS)) {
+                    && candidate.getCapabilitiesForType(MIME).getVideoCapabilities()
+                            .areSizeAndRateSupported(profile.width, profile.height, profile.fps)) {
                 encoder = MediaCodec.createByCodecName(candidate.getName());
                 break;
             }
         }
-        if (encoder == null) throw new IOException("4K60 hardware HEVC encoder unavailable");
-        MediaFormat format = MediaFormat.createVideoFormat(MIME, WIDTH, HEIGHT);
+        if (encoder == null) throw new IOException("Hardware HEVC is unavailable for the selected capture mode");
+        MediaFormat format = MediaFormat.createVideoFormat(MIME, profile.width, profile.height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, 36_000_000);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, profile.fps);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, profile.bitrate);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
@@ -334,23 +353,27 @@ public final class CameraStreamService extends Service {
             @Override public void onError(MediaCodec codec, MediaCodec.CodecException error) { close(error.toString()); }
         }, handler);
         encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        surface = encoder.createInputSurface();
+        encoderSurface = encoder.createInputSurface();
         encoder.start();
+        if (profile.chroma) {
+            renderer = new ChromaRenderer(encoderSurface, profile.width, profile.height, chroma,
+                    reason -> handler.post(() -> close(reason)));
+        }
     }
 
-    private void configureCamera() {
+    private void configureCamera(Surface input) {
         try {
             CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             capture = builder;
-            builder.addTarget(surface);
-            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(FPS, FPS));
+            builder.addTarget(input);
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(profile.fps, profile.fps));
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
             builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 100f / crop);
             CaptureRequest request = builder.build();
 
-            OutputConfiguration output = new OutputConfiguration(surface);
+            OutputConfiguration output = new OutputConfiguration(input);
             output.setStreamUseCase(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
             SessionConfiguration configuration = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                     Collections.singletonList(output), command -> handler.post(command), new CameraCaptureSession.StateCallback() {
@@ -359,7 +382,7 @@ public final class CameraStreamService extends Service {
                     session = configured;
                     try {
                         session.setRepeatingRequest(request, null, handler);
-                        updateUi("Front camera is live", true);
+                        updateUi(profile.chroma ? "Green screen · 1080p30 is live" : "Front camera is live", true);
                         control(CROP, crop);
                     } catch (Exception error) {
                         close(error.toString());
@@ -367,7 +390,7 @@ public final class CameraStreamService extends Service {
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession failed) {
                     failed.close();
-                    close("Front camera rejected the 4K60 recording session");
+                    close("Front camera rejected the selected capture mode");
                 }
             });
             // On this Reno14, the fixed range must be handed to the HAL before stream setup.
@@ -416,11 +439,12 @@ public final class CameraStreamService extends Service {
         if (!closed.compareAndSet(false, true)) return;
         Log.i(TAG, reason);
         closeSockets();
-        preview.close();
+        if (preview != null) preview.close();
         if (session != null) session.close();
         if (camera != null) camera.close();
+        if (renderer != null) renderer.close();
         if (encoder != null) encoder.release();
-        if (surface != null) surface.release();
+        if (encoderSurface != null) encoderSurface.release();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (foreground) stopForeground(STOP_FOREGROUND_REMOVE);
         updateUi(reason, false);
