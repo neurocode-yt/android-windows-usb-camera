@@ -49,3 +49,13 @@ class DesktopPreviewTests(unittest.TestCase):
         preview.from_nv12(y, uv)
 
         self.assertEqual(preview.images.get_nowait(), b"P6\n480 270\n255\n" + bytes(480 * 270 * 3))
+
+    def test_portrait_and_square_thumbnails_keep_their_shape(self):
+        for width, height, expected_width in ((1080, 1920, 152), (1080, 1080, 270)):
+            with self.subTest(width=width, height=height):
+                preview = DesktopPreview()
+                preview.enabled.set()
+                y = np.full((height, width), 16, dtype=np.uint8)
+                uv = np.full((height // 2, width), 128, dtype=np.uint8)
+                preview.from_nv12(y, uv)
+                self.assertTrue(preview.images.get_nowait().startswith(f"P6\n{expected_width} 270\n255\n".encode()))
