@@ -5,6 +5,15 @@ from reno_camera import CAMERA, NATIVE, VirtualCamera
 
 
 class FramingTests(unittest.TestCase):
+    def test_portrait_keeps_a_full_height_image_after_turning(self):
+        canvas = Rect(0, 0, 1080, 1920)
+        upright = Framing().for_shape("portrait")
+        inverted = upright.turn_in("portrait", 1)
+        self.assertEqual((upright.quarter_turns, inverted.quarter_turns), (1, 3))
+        self.assertEqual(upright.source_rect(canvas), canvas)
+        self.assertEqual(inverted.source_rect(canvas), canvas)
+        self.assertEqual(Framing().turn_in("square", 1).quarter_turns, 1)
+
     def test_clockwise_rotation_preserves_the_crop_subject(self):
         value = Framing(0, True, .65, .32, .5)
         turned = value.rotate(1)

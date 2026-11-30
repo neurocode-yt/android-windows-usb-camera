@@ -38,7 +38,8 @@ public final class ChromaGpuSmoke extends Instrumentation {
         Bundle result = new Bundle();
         try {
             verify();
-            verifyFraming();
+            verifyFraming(Framing.Shape.SQUARE);
+            verifyFraming(Framing.Shape.PORTRAIT);
             result.putString("stream", "\nReno chroma GPU checks passed.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Exception | AssertionError failure) {
@@ -101,21 +102,25 @@ public final class ChromaGpuSmoke extends Instrumentation {
         }
     }
 
-    private void verifyFraming() throws Exception {
+    private void verifyFraming(Framing.Shape shape) throws Exception {
+        boolean square = shape == Framing.Shape.SQUARE;
+        int width = square ? 96 : 90;
+        int height = square ? 96 : 160;
         HandlerThread outputThread = new HandlerThread("framing-check-output");
         outputThread.start();
         CountDownLatch ready = new CountDownLatch(1);
         AtomicReference<Surface> source = new AtomicReference<>();
         AtomicReference<String> error = new AtomicReference<>();
-        try (ImageReader sink = ImageReader.newInstance(96, 96, PixelFormat.RGBA_8888, 4);
-             ChromaRenderer renderer = new ChromaRenderer(sink.getSurface(), 96, 96, 160, 90, Framing.Shape.SQUARE,
+        try (ImageReader sink = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4);
+             ChromaRenderer renderer = new ChromaRenderer(sink.getSurface(), width, height, 160, 90, shape,
                      options(0, 0, 0, null), Framing.DEFAULT, reason -> { error.set(reason); ready.countDown(); })) {
             sink.setOnImageAvailableListener(reader -> {
                 try (Image image = reader.acquireNextImage()) {
                     if (image != null) {
                         Image.Plane plane = image.getPlanes()[0];
-                        samples.offer(new int[]{pixel(plane, 10, 48), pixel(plane, 30, 10), pixel(plane, 66, 10),
-                                pixel(plane, 30, 85), pixel(plane, 66, 85)});
+                        int left = square ? 30 : 3, right = width - left;
+                        samples.offer(new int[]{pixel(plane, 10, 48), pixel(plane, left, 3), pixel(plane, right, 3),
+                                pixel(plane, left, height - 4), pixel(plane, right, height - 4)});
                     }
                 }
             }, new Handler(outputThread.getLooper()));
@@ -123,15 +128,24 @@ public final class ChromaGpuSmoke extends Instrumentation {
             if (!ready.await(5, TimeUnit.SECONDS) || source.get() == null) {
                 throw new AssertionError("Framing shader unavailable " + error.get());
             }
-            int[] portrait = drawQuadrants(source.get(), renderer, new Framing(1, true, .5f, .5f, 1));
-            near("rotated view fits the source into a square", portrait[0], Color.BLACK);
+            Framing upright = new Framing(1, square, .5f, .5f, 1);
+            int[] portrait = drawQuadrants(source.get(), renderer, upright);
             near("clockwise top left", portrait[1], Color.BLUE);
             near("clockwise top right", portrait[2], Color.GREEN);
             near("clockwise bottom left", portrait[3], Color.WHITE);
             near("clockwise bottom right", portrait[4], Color.RED);
 
-            int[] cropped = drawQuadrants(source.get(), renderer, new Framing(0, false, .22f, .25f, .35f));
-            for (int color : cropped) near("off-center square fills the output", color, Color.GREEN);
+            if (square) {
+                near("rotated view fits the source into a square", portrait[0], Color.BLACK);
+                int[] cropped = drawQuadrants(source.get(), renderer, new Framing(0, false, .22f, .25f, .35f));
+                for (int color : cropped) near("off-center square fills the output", color, Color.GREEN);
+            } else {
+                int[] flipped = drawQuadrants(source.get(), renderer, upright.turnIn(shape, 1));
+                near("portrait turn preserves top left", flipped[1], Color.RED);
+                near("portrait turn preserves top right", flipped[2], Color.WHITE);
+                near("portrait turn preserves bottom left", flipped[3], Color.GREEN);
+                near("portrait turn preserves bottom right", flipped[4], Color.BLUE);
+            }
         } finally {
             outputThread.quitSafely();
         }
