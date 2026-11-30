@@ -42,9 +42,10 @@ class DesktopPreview:
         if not self.is_due():
             return
         # Take a small view of the webcam buffer that already received the full frame.
-        y = 298 * (y[::8, ::8].astype(np.int32) - 16)
-        u = uv[::4, ::8].astype(np.int32) - 128
-        v = uv[::4, 1::8].astype(np.int32) - 128
+        step = y.shape[1] // self.WIDTH
+        y = 298 * (y[::step, ::step].astype(np.int32) - 16)
+        u = uv[::step // 2, ::step].astype(np.int32) - 128
+        v = uv[::step // 2, 1::step].astype(np.int32) - 128
         rgb = np.empty((self.HEIGHT, self.WIDTH, 3), dtype=np.uint8)
         rgb[..., 0] = np.clip((y + 459 * v + 128) >> 8, 0, 255)
         rgb[..., 1] = np.clip((y - 55 * u - 136 * v + 128) >> 8, 0, 255)

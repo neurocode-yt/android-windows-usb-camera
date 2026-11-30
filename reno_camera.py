@@ -15,6 +15,7 @@ import time
 import winreg
 from collections import deque
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from fractions import Fraction
 
 import av
@@ -38,10 +39,20 @@ CONTROL_PTS = (1 << 64) - 1
 CROP = 1
 PHONE_SLEEP = 2
 PHONE_PREVIEW = 3
-SIZE = (3840, 2160)
 US = Fraction(1, 1_000_000)
 HEVC_START_CODE = re.compile(b"\x00\x00\x00?\x01(.)", re.DOTALL)
 OBS_INPUT = "udp://127.0.0.1:48914"
+
+
+@dataclass(frozen=True)
+class CaptureProfile:
+    token: str
+    size: tuple[int, int]
+    fps: int
+
+
+NATIVE = CaptureProfile("native", (3840, 2160), 60)
+GREEN_SCREEN = CaptureProfile("chroma", (1920, 1080), 30)
 
 
 class CameraError(RuntimeError):
@@ -111,7 +122,7 @@ def receive(sock, length, stopped):
     return data
 
 
-def connect(port, token, stopped):
+def connect(port, token, stopped, profile):
     deadline = time.monotonic() + 8
     while not stopped.is_set() and time.monotonic() < deadline:
         sock = None
@@ -132,7 +143,7 @@ def connect(port, token, stopped):
                 sock.close()
             raise
         magic, width, height, _flags, phone_clock = HANDSHAKE.unpack(packet)
-        if magic != b"RNO3" or (width, height) != SIZE:
+        if magic != b"RNO3" or (width, height) != profile.size:
             sock.close()
             raise CameraError("Unexpected camera stream. Reinstall the supplied Android APK.")
         offset = (before + after) // 2 - phone_clock
@@ -146,13 +157,17 @@ def connect(port, token, stopped):
 # OBS's Windows virtual camera consumes an NV12 frame queue in a named mapping.
 # Layout: OBS Studio 32.1.2, shared/obs-shared-memory-queue/shared-memory-queue.c.
 class VirtualCamera:
-    WIDTH, HEIGHT = SIZE
-    PLANE_BYTES = WIDTH * HEIGHT
-    SLOT_BYTES = 32 + PLANE_BYTES * 3 // 2
-    OFFSETS = (96, 96 + SLOT_BYTES, 96 + SLOT_BYTES * 2)
-    MAPPING_BYTES = (96 + SLOT_BYTES * 3 + 4095) & ~4095
     HEADER = struct.Struct("<9I4xQ32x")
     MAPPING_NAME = "OBSVirtualCamVideo"
+
+    def __init__(self, profile=NATIVE):
+        self.size = profile.size
+        self.width, self.height = profile.size
+        self.interval = round(10_000_000 / profile.fps)
+        self.plane_bytes = self.width * self.height
+        slot_size = (32 + self.plane_bytes * 3 // 2 + 31) & ~31
+        self.offsets = tuple(96 + slot * slot_size for slot in range(3))
+        self.mapping_bytes = (96 + slot_size * 3 + 4095) & ~4095
 
     def __enter__(self):
         try:
@@ -171,37 +186,37 @@ class VirtualCamera:
         self.win.CloseHandle.argtypes = (ctypes.c_void_p,)
         self.win.UnmapViewOfFile.argtypes = (ctypes.c_void_p,)
         ctypes.set_last_error(0)
-        self.handle = self.win.CreateFileMappingW(-1, None, 4, 0, self.MAPPING_BYTES, self.MAPPING_NAME)
+        self.handle = self.win.CreateFileMappingW(-1, None, 4, 0, self.mapping_bytes, self.MAPPING_NAME)
         error_code = ctypes.get_last_error()
         if not self.handle:
             raise ctypes.WinError(error_code)
         if error_code == 183:
             self.win.CloseHandle(self.handle)
             raise CameraError("OBS Virtual Camera is busy. Stop virtual camera output in OBS and close other camera previews before retrying.")
-        self.address = self.win.MapViewOfFile(self.handle, 6, 0, 0, self.MAPPING_BYTES)
+        self.address = self.win.MapViewOfFile(self.handle, 6, 0, 0, self.mapping_bytes)
         if not self.address:
             error_code = ctypes.get_last_error()
             self.win.CloseHandle(self.handle)
             raise ctypes.WinError(error_code)
-        self.mapped = (ctypes.c_ubyte * self.MAPPING_BYTES).from_address(self.address)
+        self.mapped = (ctypes.c_ubyte * self.mapping_bytes).from_address(self.address)
         self.index = 0
-        self.HEADER.pack_into(self.mapped, 0, 0, 0, 1, *self.OFFSETS, 0, *SIZE, 166_667)
+        self.HEADER.pack_into(self.mapped, 0, 0, 0, 1, *self.offsets, 0, *self.size, self.interval)
         self.planes = [
-            (np.ndarray((self.HEIGHT, self.WIDTH), dtype=np.uint8, buffer=self.mapped, offset=offset + 32),
-             np.ndarray((self.HEIGHT // 2, self.WIDTH), dtype=np.uint8, buffer=self.mapped,
-                        offset=offset + 32 + self.PLANE_BYTES))
-            for offset in self.OFFSETS
+            (np.ndarray((self.height, self.width), dtype=np.uint8, buffer=self.mapped, offset=offset + 32),
+             np.ndarray((self.height // 2, self.width), dtype=np.uint8, buffer=self.mapped,
+                        offset=offset + 32 + self.plane_bytes))
+            for offset in self.offsets
         ]
         self.convert = VideoReformatter()
         try:
-            self.cuda = CudaCopy(self.address, self.MAPPING_BYTES)
+            self.cuda = CudaCopy(self.address, self.mapping_bytes)
         except (OSError, AttributeError, CudaError):
             self.cuda = None
         return self
 
     def publish(self, frame, display):
-        if (frame.width, frame.height) != SIZE:
-            raise CameraError(f"Expected 3840 × 2160, received {frame.width} × {frame.height}.")
+        if (frame.width, frame.height) != self.size:
+            raise CameraError(f"Expected {self.width} × {self.height}, received {frame.width} × {frame.height}.")
         start = time.perf_counter_ns()
         direct = self.cuda is not None and frame.format.name == "cuda" and frame.sw_format.name == "nv12"
         if not direct and frame.format.name != "nv12":
@@ -210,9 +225,9 @@ class VirtualCamera:
         self.index = (self.index + 1) & 0xFFFFFFFF
         slot = self.index % 3
         struct.pack_into("<I", self.mapped, 0, self.index)
-        struct.pack_into("<Q", self.mapped, self.OFFSETS[slot], time.perf_counter_ns())
+        struct.pack_into("<Q", self.mapped, self.offsets[slot], time.perf_counter_ns())
         if direct:
-            self.cuda.download(frame, self.address + self.OFFSETS[slot] + 32, *SIZE)
+            self.cuda.download(frame, self.address + self.offsets[slot] + 32, *self.size)
         else:
             for dest, src in zip(self.planes[slot], frame.planes):
                 source = np.ndarray(dest.shape, dtype=np.uint8, buffer=src, strides=(src.line_size, 1))
@@ -302,18 +317,18 @@ class PhoneControls:
             self.state_changed("phone_preview", bool(value))
 
 
-def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None):
+def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None, profile=NATIVE):
     executable = find_adb()
     port = None
     launched = False
-    camera_output = nullcontext() if direct_obs else VirtualCamera()
+    camera_output = nullcontext() if direct_obs else VirtualCamera(profile)
     with keep_pc_awake(), camera_output as virtual:
         try:
             if adb(executable, "get-state") != "device":
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 2:
+            if not version or int(version[1]) < 4:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
@@ -329,11 +344,12 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
             notify("Opening the front camera…")
             token = secrets.token_hex(16)
             port = int(adb(executable, "forward", "tcp:0", f"localabstract:renolink-{token}").splitlines()[-1])
-            response = adb(executable, "shell", "am", "start", "-W", "-S", "-n", COMPONENT, "--es", "channel", token)
+            response = adb(executable, "shell", "am", "start", "-W", "-S", "-n", COMPONENT,
+                           "--es", "channel", token, "--es", "profile", profile.token)
             launched = True
             if "Error:" in response or "Exception" in response:
                 raise CameraError(response)
-            sock, clock_offset, rtt = connect(port, token, stopped)
+            sock, clock_offset, rtt = connect(port, token, stopped, profile)
             controls = controls or PhoneControls(lambda *_: None)
 
             def packets():
@@ -347,7 +363,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
 
             with sock:
                 if direct_obs:
-                    send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display)
+                    send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display, profile)
                 else:
                     receive_frames(packets, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds, display)
         finally:
@@ -364,7 +380,7 @@ def receive_packet(sock, stopped):
     return receive(sock, length, stopped), pts, encoded_ns
 
 
-def send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display):
+def send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display, profile):
     frames = deque(maxlen=120)
     ages = deque(maxlen=120)
     first_pts = None
@@ -374,7 +390,8 @@ def send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display):
     preview = ObsPreview(display, lambda: open_decoder(False)) if display is not None else nullcontext()
     with preview as viewer, av.open(OBS_INPUT + "?pkt_size=1316", "w", format="mpegts",
                                      options={"flush_packets": "1", "mpegts_flags": "resend_headers"}) as output:
-        track = output.add_mux_stream("hevc", rate=60, width=SIZE[0], height=SIZE[1], time_base=US)
+        width, height = profile.size
+        track = output.add_mux_stream("hevc", rate=profile.fps, width=width, height=height, time_base=US)
         while not stopped.is_set():
             data, pts, encoded_ns = packets()
             if pts == 0:
@@ -487,7 +504,7 @@ def receive_frames(packets, decoder, virtual, stopped, notify, clock_offset, rtt
                     samples = list(published)
                 if samples and first_output is None:
                     first_output = now
-                    notify("Live · 3840 × 2160")
+                    notify(f"Live · {virtual.width} × {virtual.height}")
                 if (len(samples) >= 2 and len(source_times) >= 2 and first_output is not None
                         and now - first_output >= 2 and now - last_report >= 1):
                     capture_fps = (len(source_times) - 1) * 1e6 / (source_times[-1] - source_times[0])

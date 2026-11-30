@@ -39,3 +39,13 @@ class DesktopPreviewTests(unittest.TestCase):
         self.assertTrue(decoder.pending.empty())
         decoder.offer(b"key2", True)
         self.assertEqual(decoder.pending.get_nowait(), (b"key2", True))
+
+    def test_1080p_webcam_profile_produces_the_same_preview_dimensions(self):
+        preview = DesktopPreview()
+        preview.enabled.set()
+        y = np.full((1080, 1920), 16, dtype=np.uint8)
+        uv = np.full((540, 1920), 128, dtype=np.uint8)
+
+        preview.from_nv12(y, uv)
+
+        self.assertEqual(preview.images.get_nowait(), b"P6\n480 270\n255\n" + bytes(480 * 270 * 3))
