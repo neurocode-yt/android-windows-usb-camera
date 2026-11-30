@@ -16,6 +16,7 @@ class DesktopPreview:
         self.next_frame = 0.0
         self.count = 0
         self.error = None
+        self.max_height = self.HEIGHT
 
     def clear(self):
         try:
@@ -30,9 +31,8 @@ class DesktopPreview:
         self.next_frame = now + 1 / 15
         return True
 
-    @classmethod
-    def fit(cls, width, height):
-        scale = min(cls.WIDTH / width, cls.HEIGHT / height)
+    def fit(self, width, height):
+        scale = min(self.WIDTH / width, self.max_height / height)
         return round(width * scale), round(height * scale)
 
     def image(self, rgb):
