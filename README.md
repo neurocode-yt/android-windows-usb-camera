@@ -8,7 +8,15 @@ Use the OPPO Reno14 5G front camera as a Windows webcam over USB. The Android ap
 2. Install the Python libraries with `python -m pip install -r requirements.txt`.
 3. Build the Android APK and the Windows launcher using the instructions below. Keep the launcher and APK in the same folder.
 4. Enable **USB debugging** on the unlocked phone, then connect it with a USB data cable and approve the PC. Keep **Wireless debugging** off.
-5. Close any app using the phone camera. Open `Reno USB Camera.exe` and click **Start camera**. The first start installs the Android companion over USB. Leave its screen open while streaming.
+5. Close any app using the phone camera. Open `Reno USB Camera.exe` and click **Start camera**. The Windows app installs or updates the Android companion over USB.
+
+## Preview, crop, and screens
+
+- **Show phone preview** and **Show PC preview** control the local views independently. Hiding a preview keeps the video feed running. The previews show the same framing that the camera sends to Windows.
+- **Center crop** works on both devices. At 100% you see the full frame. Move toward 40% for tighter framing. The percentage controls the width and height retained around the center. Changes sync between the two controls and apply to the outgoing feed. **Reset crop** returns to 100%.
+- **Phone screen off** is available on both devices. The phone uses a foreground camera service to keep sending video with the screen off. Press the phone's power button to see its screen again.
+- **PC screen off** turns off the laptop display while the app keeps Windows awake for capture. Move the mouse or press a key to see the screen again.
+- **Stop camera** on either device ends the session. You can also stop it through Android's camera notification. Closing the Windows app or disconnecting USB ends the feed.
 
 ## Windows webcam
 
