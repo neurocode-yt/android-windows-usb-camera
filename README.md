@@ -1,0 +1,47 @@
+# Reno USB Camera
+
+Use the OPPO Reno14 5G front camera as a Windows webcam over USB. The Android app requests 3840 × 2160 at 60 fps and encodes HEVC in hardware. The Windows app displays the measured capture rate. It handles video only.
+
+## Connect the phone
+
+1. Install OBS Studio with its virtual camera, 64-bit Python 3.12 with Tk, and Android Platform-Tools. Put `adb.exe` on `PATH`, or use the installed copy from Plugcam.
+2. Install the Python libraries with `python -m pip install -r requirements.txt`.
+3. Build the Android APK and the Windows launcher using the instructions below. Keep the launcher and APK in the same folder.
+4. Enable **USB debugging** on the unlocked phone, then connect it with a USB data cable and approve the PC. Keep **Wireless debugging** off.
+5. Close any app using the phone camera. Open `Reno USB Camera.exe` and click **Start camera**. The first start installs the Android companion over USB. Leave its screen open while streaming.
+
+## Windows webcam
+
+Choose **Windows webcam** in Reno USB Camera. When the status shows a live feed, select **OBS Virtual Camera** in your desktop software. In OBS, use a **Video Capture Device** source with **Device Default** capture settings. Leave OBS's own **Start Virtual Camera** control off while Reno USB Camera supplies the frames. For 4K60 recordings, set the OBS output to 3840 × 2160 and set **Common FPS Values** to 60.
+
+This mode publishes NV12 to the DirectShow virtual camera installed by OBS Studio. Windows applications choose which capture sizes and frame rates they accept. The app drops stale video under load to limit delay. The latency shown in this mode measures the time between the phone encoder and the Windows webcam buffer.
+
+## Direct OBS feed
+
+Choose **Direct OBS feed** in Reno USB Camera and click **Copy OBS input**. In OBS, add a **Media Source**, clear **Local File**, and paste `udp://127.0.0.1:48914` into **Input**. Set **Input Format** to `mpegts` and enable hardware decoding if available. Start Reno USB Camera and make the source visible. The UDP address is local to the Windows PC. The phone feed still travels over USB.
+
+This mode passes the original HEVC frames to OBS without decoding and converting them on the Windows side first. The webcam mode is available when an application needs a selectable camera device.
+
+## Build on Windows
+
+Use PowerShell 7. Install Android SDK Platform 36, Android Build-Tools 36.0.0, and JDK 17. Set `ANDROID_HOME` and `JAVA_HOME` to their install folders.
+
+Build the Android app with your own key. `keytool` prompts for a password and certificate details.
+
+```powershell
+& "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore local-signing.jks `
+  -alias reno-usb -keyalg RSA -keysize 2048 -validity 10000
+$env:RENO_KEYSTORE_PASSWORD = Read-Host 'Keystore password' -MaskInput
+try {
+  ./Build-Android.ps1 -KeyStore ./local-signing.jks
+} finally {
+  Remove-Item Env:RENO_KEYSTORE_PASSWORD
+}
+./Build-Windows.ps1
+```
+
+Open `dist/Reno USB Camera/Reno USB Camera.exe`. The Windows build uses the C# compiler supplied with .NET Framework 4. The launcher uses the installed Python libraries.
+
+## License
+
+The source is available under GPL-2.0-or-later. The Windows receiver uses the NV12 shared-memory interface from [OBS Studio 32.1.2](https://github.com/obsproject/obs-studio/tree/32.1.2/shared/obs-shared-memory-queue) and [PyAV](https://github.com/PyAV-Org/PyAV) for HEVC decoding and muxing.
