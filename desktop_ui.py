@@ -68,11 +68,15 @@ def run_window():
     tk.Label(crop_row, textvariable=angle, font=("Segoe UI", 10), fg="#102538",
              bg="#eef1f5", width=5).pack(side="left")
     turn_right = ttk.Button(crop_row, text="Rotate right", command=lambda: rotate(1))
-    turn_right.pack(side="left", padx=(0, 14))
+    turn_right.pack(side="left", padx=(0, 6))
+    auto = ttk.Button(crop_row, text="Auto upright", command=lambda: set_framing(replace(framing, automatic=True)))
+    auto.pack(side="left", padx=(0, 10))
     edit_crop = ttk.Button(crop_row, text="Edit square crop",
-                           command=lambda: set_framing(replace(framing, editing=not framing.editing)))
+                           command=lambda: set_framing(replace(framing, editing=not framing.editing,
+                                                               cropped=framing.editing or framing.cropped)))
     reset_crop = ttk.Button(crop_row, text="Reset square",
-                            command=lambda: set_framing(Framing(framing.quarter_turns, editing=True)))
+                            command=lambda: set_framing(replace(framing, x=.5, y=.5, size=1) if framing.editing
+                                                        else replace(framing, cropped=False)))
     screen_controls = tk.Frame(content, bg="#eef1f5")
     screen_controls.pack(fill="x", pady=(1, 7))
 
@@ -82,7 +86,7 @@ def run_window():
     closing = False
     failed = False
     live = False
-    framing = Framing()
+    framing = Framing(automatic=True)
 
     def selected_profile():
         return profiles[capture_mode.get()].with_shape(shapes[shape.get()])
@@ -110,16 +114,20 @@ def run_window():
         angle.set(f"{framing.quarter_turns * 90}°")
         frame_view.set_framing(framing)
         square = selected_profile().shape == "square"
+        adjustable = capture_mode.get() != native_mode
+        can_turn = job is None or (live and adjustable)
         for button in (turn_left, turn_right):
-            button.config(state="normal" if job is None or (live and capture_mode.get() != native_mode) else "disabled")
-        if square:
+            button.config(state="normal" if can_turn else "disabled")
+        auto.config(state="normal" if can_turn and adjustable and not framing.automatic else "disabled")
+        if adjustable:
             if not edit_crop.winfo_manager():
                 edit_crop.pack(side="left", padx=(0, 8))
             edit_crop.config(text="Apply crop" if framing.editing else "Edit square crop",
                              state="normal" if live and (show_preview.get() or framing.editing) else "disabled")
         else:
             edit_crop.pack_forget()
-        if live and framing.editing:
+        if live and (framing.editing or (framing.cropped and not square)):
+            reset_crop.config(text="Reset square" if framing.editing else "Clear crop")
             if not reset_crop.winfo_manager():
                 reset_crop.pack(side="left")
         else:
@@ -137,16 +145,7 @@ def run_window():
         if capture_mode.get() == native_mode:
             capture_mode.set(framed_mode)
             change_profile(None)
-        set_framing(framing.rotate(direction))
-        if job is None:
-            match_frame_to_rotation()
-
-    def match_frame_to_rotation():
-        selected = selected_profile().shape
-        matching = framing.matching_shape(selected)
-        if matching != selected:
-            shape.set(next(label for label, value in shapes.items() if value == matching))
-            change_profile(None)
+        set_framing(replace(framing.rotate(direction), automatic=False))
 
     def turn_off_pc():
         def sleep():
@@ -215,7 +214,8 @@ def run_window():
             elif kind == "notice":
                 status.set(message)
             elif kind == "framing" and not stop.is_set():
-                framing = message
+                if capture_mode.get() != native_mode:
+                    framing = message
                 set_live(True)
             elif kind == "done":
                 job = None
@@ -228,7 +228,6 @@ def run_window():
                 outputs.config(state="readonly")
                 capture_picker.config(state="readonly")
                 shape_picker.config(state="readonly")
-                match_frame_to_rotation()
                 set_live(False)
                 refresh_preview()
                 if not failed:
@@ -271,15 +270,10 @@ def run_window():
             hint.set(hint.get() + " Choose a 1080p30 mode for crop or rotation.")
         if framing.editing:
             hint.set("Drag inside the square to move it or drag a corner to resize. Apply crop to finish.")
-        elif live and framing.matching_shape(selected_profile().shape) != selected_profile().shape:
-            matching = framing.matching_shape(selected_profile().shape)
-            hint.set(f"The image keeps its proportions. Restart the feed to switch to {matching} output.")
 
     def change_profile(event):
         if capture_mode.get() == native_mode:
             shape.set(next(iter(shapes)))
-            if framing.quarter_turns:
-                set_framing(Framing())
         profile = selected_profile()
         width, height = profile.size
         profile_info.set(f"Front camera · {width} × {height} · {profile.fps} fps target")
@@ -295,7 +289,6 @@ def run_window():
         selected = selected_profile().shape
         if selected != "landscape" and capture_mode.get() == native_mode:
             capture_mode.set(framed_mode)
-        set_framing(framing.for_shape(selected))
         refresh_framing()
         change_profile(event)
 

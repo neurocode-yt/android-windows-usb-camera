@@ -32,6 +32,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.view.Surface;
+import android.view.OrientationEventListener;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -70,6 +71,9 @@ public final class CameraStreamService extends Service {
     private volatile LocalSocket connection;
     private CameraDevice camera;
     private boolean supportsUnrotatedCapture;
+    private int sensorAngle = 270;
+    private int deviceAngle;
+    private OrientationEventListener orientationListener;
     private CameraCaptureSession session;
     private MediaCodec encoder;
     private Surface encoderSurface;
@@ -120,7 +124,7 @@ public final class CameraStreamService extends Service {
         shape = canFrame() ? Framing.Shape.fromWire(intent.getStringExtra("shape")) : Framing.Shape.LANDSCAPE;
         width = shape.width(profile);
         height = shape.height(profile);
-        framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false).forShape(shape)
+        framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false)
                 : Framing.DEFAULT;
         preview = new PhonePreview(width, height, this::onPreviewRendered);
         try {
@@ -217,6 +221,8 @@ public final class CameraStreamService extends Service {
                 if (Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT).equals(
                         characteristics.get(CameraCharacteristics.LENS_FACING))) {
                     frontId = id;
+                    Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                    if (orientation != null) sensorAngle = orientation;
                     realTime = Integer.valueOf(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME).equals(
                             characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
                     int[] rotateModes = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_ROTATE_AND_CROP_MODES);
@@ -226,6 +232,21 @@ public final class CameraStreamService extends Service {
                 }
             }
             if (frontId == null) throw new IOException("Front camera unavailable");
+            if (canFrame()) {
+                framing = upright(framing);
+                orientationListener = new OrientationEventListener(this) {
+                    @Override public void onOrientationChanged(int degrees) {
+                        if (degrees == ORIENTATION_UNKNOWN) return;
+                        int rounded = ((degrees + 45) / 90 * 90) % 360;
+                        handler.post(() -> {
+                            if (deviceAngle == rounded) return;
+                            deviceAngle = rounded;
+                            if (framing.automatic() && !framing.editing()) applyFraming(framing);
+                        });
+                    }
+                };
+                if (orientationListener.canDetectOrientation()) orientationListener.enable();
+            }
 
             server = new LocalServerSocket("renolink-" + token);
             handler.postDelayed(() -> {
@@ -270,7 +291,9 @@ public final class CameraStreamService extends Service {
             while (!closed.get()) {
                 int command = input.readUnsignedByte();
                 int value = input.readInt();
-                if (command == FRAMING && value >>> 30 == 0) handler.post(() -> applyFraming(Framing.unpack(value)));
+                if (command == FRAMING && ((value >>> 21) & 511) >= 77) {
+                    handler.post(() -> applyFraming(Framing.unpack(value)));
+                }
             }
         } catch (IOException error) {
             handler.post(() -> close("USB camera disconnected"));
@@ -417,10 +440,15 @@ public final class CameraStreamService extends Service {
 
     private void applyFraming(Framing value) {
         if (closed.get() || !canFrame()) return;
-        framing = isSquare() ? value : value.edit(false);
+        framing = upright(value);
         if (renderer != null) renderer.update(framing);
         updateUi(message, live);
         control(FRAMING, framing.pack());
+    }
+
+    private Framing upright(Framing value) {
+        return value.automatic() && !value.editing()
+                ? value.atAngle(Math.floorMod(-sensorAngle - deviceAngle, 360) / 90) : value;
     }
 
     private void control(int command, int value) {
@@ -442,6 +470,7 @@ public final class CameraStreamService extends Service {
 
     private void close(String reason) {
         if (!closed.compareAndSet(false, true)) return;
+        if (orientationListener != null) orientationListener.disable();
         Log.i(TAG, reason);
         closeSockets();
         if (preview != null) preview.close();

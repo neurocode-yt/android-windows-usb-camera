@@ -320,7 +320,7 @@ class PhoneControls:
         command, value = CONTROL.unpack(data)
         if command == PHONE_SLEEP:
             self.sleep_phone(executable)
-        elif command == FRAMING and value >> 30 == 0:
+        elif command == FRAMING and ((value >> 21) & 511) >= 77:
             self.state_changed("framing", Framing.unpack(value))
         elif command == PHONE_PREVIEW and value in (0, 1):
             self.state_changed("phone_preview", bool(value))
@@ -328,8 +328,11 @@ class PhoneControls:
 
 def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None,
                profile=NATIVE, framing=Framing()):
-    if profile.token == NATIVE.token and (profile.shape != "landscape" or framing.quarter_turns):
+    if profile.token == NATIVE.token and profile.shape != "landscape":
         raise CameraError("Choose a 1080p30 mode for crop, portrait, or rotation.")
+    packed = replace(framing, editing=False).pack()
+    if packed >= 1 << 31:
+        packed -= 1 << 32
     executable = find_adb()
     port = None
     launched = False
@@ -340,7 +343,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 8:
+            if not version or int(version[1]) < 9:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
@@ -358,7 +361,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
             port = int(adb(executable, "forward", "tcp:0", f"localabstract:renolink-{token}").splitlines()[-1])
             response = adb(executable, "shell", "am", "start", "-W", "-S", "-n", COMPONENT,
                            "--es", "channel", token, "--es", "profile", profile.token, "--es", "shape", profile.shape,
-                           "--ei", "framing", str(replace(framing, editing=False).for_shape(profile.shape).pack()))
+                           "--ei", "framing", str(packed))
             launched = True
             if "Error:" in response or "Exception" in response:
                 raise CameraError(response)

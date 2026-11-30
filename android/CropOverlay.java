@@ -16,6 +16,7 @@ final class CropOverlay extends View {
     private Framing original;
     private float startX, startY;
     private int cornerX, cornerY;
+    private float aspect = 1;
 
     CropOverlay(Context context, Consumer<Framing> changed) {
         super(context);
@@ -25,7 +26,8 @@ final class CropOverlay extends View {
         setVisibility(GONE);
     }
 
-    void show(Framing value, boolean visible) {
+    void show(Framing value, boolean visible, float outputAspect) {
+        aspect = outputAspect;
         if (!visible) original = null;
         if (original == null) framing = value;
         setVisibility(visible ? VISIBLE : GONE);
@@ -33,8 +35,9 @@ final class CropOverlay extends View {
     }
 
     private Framing.Rect source() {
-        float side = Math.min(getWidth(), getHeight());
-        Framing.Rect output = new Framing.Rect((getWidth() - side) / 2f, (getHeight() - side) / 2f, side, side);
+        float width = Math.min(getWidth(), getHeight() * aspect);
+        float height = width / aspect;
+        Framing.Rect output = new Framing.Rect((getWidth() - width) / 2f, (getHeight() - height) / 2f, width, height);
         return framing.fit(output, 16, 9);
     }
 
@@ -105,7 +108,7 @@ final class CropOverlay extends View {
 
     private Framing drag(Framing initial, Framing.Rect source, float dx, float dy) {
         if (cornerX == 0) return new Framing(initial.quarterTurns(), true, initial.x() + dx / source.width(),
-                initial.y() + dy / source.height(), initial.size());
+                initial.y() + dy / source.height(), initial.size(), initial.cropped(), initial.automatic());
         Framing.Rect box = initial.crop(source);
         float anchorX = box.left() + (cornerX < 0 ? box.width() : 0);
         float anchorY = box.top() + (cornerY < 0 ? box.height() : 0);
@@ -115,6 +118,7 @@ final class CropOverlay extends View {
         float side = Math.min(Math.min(maxX, maxY), Math.max(.15f * shortEdge,
                 box.width() + (dx * cornerX + dy * cornerY) / 2));
         return new Framing(initial.quarterTurns(), true, (anchorX - source.left() + cornerX * side / 2) / source.width(),
-                (anchorY - source.top() + cornerY * side / 2) / source.height(), side / shortEdge);
+                (anchorY - source.top() + cornerY * side / 2) / source.height(), side / shortEdge,
+                initial.cropped(), initial.automatic());
     }
 }

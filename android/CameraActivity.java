@@ -47,6 +47,7 @@ public final class CameraActivity extends Activity {
     private Button edit;
     private Button left;
     private Button right;
+    private Button auto;
     private TextView angle;
     private Button reset;
     private Button sleep;
@@ -194,15 +195,20 @@ public final class CameraActivity extends Activity {
         turns.setGravity(Gravity.CENTER_VERTICAL);
         left = button("Rotate left", () -> rotate(-1));
         right = button("Rotate right", () -> rotate(1));
+        auto = button("Auto upright", () -> setFraming(framing.auto(true)));
         angle = label("0°", 14);
         angle.setGravity(Gravity.CENTER);
         turns.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
         turns.addView(angle, new LinearLayout.LayoutParams(dp(48), -2));
         turns.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
+        turns.addView(auto, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(turns);
         LinearLayout cropActions = new LinearLayout(this);
-        edit = button("Edit square crop", () -> setFraming(framing.edit(!framing.editing())));
-        reset = button("Reset square", () -> setFraming(new Framing(framing.quarterTurns(), true, .5f, .5f, 1)));
+        edit = button("Edit square crop", () -> setFraming(framing.edit(!framing.editing())
+                .crop(framing.editing() || framing.cropped())));
+        reset = button("Reset square", () -> setFraming(framing.editing()
+                ? new Framing(framing.quarterTurns(), true, .5f, .5f, 1, framing.cropped(), framing.automatic())
+                : framing.crop(false)));
         cropActions.addView(edit, new LinearLayout.LayoutParams(0, -2, 1));
         cropActions.addView(reset, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(cropActions);
@@ -284,18 +290,20 @@ public final class CameraActivity extends Activity {
 
     private void refreshFraming() {
         boolean square = live && service != null && service.isSquare();
-        crop.show(framing, square && framing.editing() && showPreview.isChecked());
-        edit.setVisibility(square ? View.VISIBLE : View.GONE);
+        boolean rotation = live && service != null && service.canFrame();
+        crop.show(framing, rotation && framing.editing() && showPreview.isChecked(), aspect);
+        edit.setVisibility(rotation ? View.VISIBLE : View.GONE);
         edit.setEnabled(showPreview.isChecked() || framing.editing());
         edit.setText(framing.editing() ? "Apply crop" : "Edit square crop");
-        reset.setVisibility(square && framing.editing() ? View.VISIBLE : View.GONE);
-        boolean rotation = live && service != null && service.canFrame();
+        reset.setVisibility(rotation && (framing.editing() || (framing.cropped() && !square)) ? View.VISIBLE : View.GONE);
+        reset.setText(framing.editing() ? "Reset square" : "Clear crop");
         left.setEnabled(rotation);
         right.setEnabled(rotation);
+        auto.setEnabled(rotation && !framing.automatic());
         angle.setText(framing.quarterTurns() * 90 + "°");
     }
 
-    private void rotate(int direction) { setFraming(framing.rotate(direction)); }
+    private void rotate(int direction) { setFraming(framing.rotate(direction).auto(false)); }
 
     private void setFraming(Framing value) {
         if (!live || service == null) return;

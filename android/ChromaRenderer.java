@@ -263,13 +263,22 @@ final class ChromaRenderer implements AutoCloseable {
 
     private void position(Framing value) {
         Framing.Rect canvas = new Framing.Rect(0, 0, width, height);
-        if (shape == Framing.Shape.SQUARE && !value.editing()) {
+        if ((shape == Framing.Shape.SQUARE || value.cropped()) && !value.editing()) {
             Framing.Rect source = value.fit(canvas, sourceWidth, sourceHeight);
             Framing.Rect crop = value.crop(source);
-            GLES20.glUniform4f(outputRectLocation, 0, 0, 1, 1);
+            float side = Math.min(width, height);
+            GLES20.glUniform4f(outputRectLocation, (width - side) / (2 * width), (height - side) / (2 * height),
+                    side / width, side / height);
             GLES20.glUniform4f(sourceRectLocation, (crop.left() - source.left()) / source.width(),
                     (crop.top() - source.top()) / source.height(), crop.width() / source.width(),
                     crop.height() / source.height());
+        } else if (shape == Framing.Shape.PORTRAIT && value.automatic() && !value.editing()) {
+            Framing.Rect source = value.fit(canvas, sourceWidth, sourceHeight);
+            float scale = Math.max(width / source.width(), height / source.height());
+            float visibleWidth = width / (source.width() * scale), visibleHeight = height / (source.height() * scale);
+            GLES20.glUniform4f(outputRectLocation, 0, 0, 1, 1);
+            GLES20.glUniform4f(sourceRectLocation, (1 - visibleWidth) / 2, (1 - visibleHeight) / 2,
+                    visibleWidth, visibleHeight);
         } else {
             Framing.Rect fit = value.fit(canvas, sourceWidth, sourceHeight);
             GLES20.glUniform4f(outputRectLocation, fit.left() / width, fit.top() / height, fit.width() / width,
