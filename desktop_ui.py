@@ -65,8 +65,9 @@ def run_window():
     angle = tk.StringVar(value="0°")
     turn_left = ttk.Button(crop_row, text="Rotate left", command=lambda: rotate(-1))
     turn_left.pack(side="left")
-    tk.Label(crop_row, textvariable=angle, font=("Segoe UI", 10), fg="#102538",
-             bg="#eef1f5", width=5).pack(side="left")
+    angle_label = tk.Label(crop_row, textvariable=angle, font=("Segoe UI", 10), fg="#102538",
+                           bg="#eef1f5", width=5)
+    angle_label.pack(side="left")
     turn_right = ttk.Button(crop_row, text="Rotate right", command=lambda: rotate(1))
     turn_right.pack(side="left", padx=(0, 14))
     edit_crop = ttk.Button(crop_row, text="Edit square crop",
@@ -109,9 +110,15 @@ def run_window():
     def refresh_framing():
         angle.set(f"{framing.quarter_turns * 90}°")
         frame_view.set_framing(framing)
+        square = selected_profile().shape == "square"
+        turn_left.config(text="Rotate left" if square else "Turn 180°")
+        if square and not turn_right.winfo_manager():
+            turn_right.pack(side="left", after=angle_label, padx=(0, 14))
+        elif not square:
+            turn_right.pack_forget()
         for button in (turn_left, turn_right):
             button.config(state="normal" if job is None or (live and capture_mode.get() != native_mode) else "disabled")
-        if selected_profile().shape == "square":
+        if square:
             if not edit_crop.winfo_manager():
                 edit_crop.pack(side="left", padx=(0, 8))
             edit_crop.config(text="Apply crop" if framing.editing else "Edit square crop",
@@ -136,7 +143,7 @@ def run_window():
         if capture_mode.get() == native_mode:
             capture_mode.set(framed_mode)
             change_profile(None)
-        set_framing(framing.rotate(direction))
+        set_framing(framing.turn_in(selected_profile().shape, direction))
 
     def turn_off_pc():
         def sleep():
@@ -252,6 +259,8 @@ def run_window():
         else:
             hint.set("Select OBS Virtual Camera in your Windows app.")
             copy_button.pack_forget()
+            if selected_profile().shape == "portrait":
+                hint.set("Open OBS Virtual Camera after the portrait feed goes live.")
         if profiles[capture_mode.get()] == GREEN_SCREEN:
             hint.set(hint.get() + " Adjust the key and edges on the phone.")
         elif capture_mode.get() == native_mode:
@@ -267,14 +276,19 @@ def run_window():
         profile = selected_profile()
         width, height = profile.size
         profile_info.set(f"Front camera · {width} × {height} · {profile.fps} fps target")
+        preview_height = (min(420, max(display.HEIGHT, window.winfo_screenheight() - 460))
+                          if profile.shape == "portrait" else display.HEIGHT)
+        if display.max_height != preview_height:
+            display.max_height = preview_height
+            viewport.configure(height=preview_height + 8)
+            window.geometry(f"{max(window.winfo_width(), 595)}x{660 + preview_height - display.HEIGHT}")
         refresh_framing()
 
     def change_shape(event):
         selected = selected_profile().shape
         if selected != "landscape" and capture_mode.get() == native_mode:
             capture_mode.set(framed_mode)
-        if selected != "square" and framing.quarter_turns % 2 != int(selected == "portrait"):
-            set_framing(framing.rotate(1 if selected == "portrait" else -1))
+        set_framing(framing.for_shape(selected))
         refresh_framing()
         change_profile(event)
 

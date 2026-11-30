@@ -37,6 +37,17 @@ record Framing(int quarterTurns, boolean editing, float x, float y, float size) 
 
     Framing edit(boolean value) { return new Framing(quarterTurns, value, x, y, size); }
 
+    Framing forShape(Shape shape) {
+        if (shape == Shape.PORTRAIT && quarterTurns % 2 == 0) return rotate(1);
+        if (shape == Shape.LANDSCAPE && quarterTurns % 2 != 0) return rotate(-1);
+        return this;
+    }
+
+    Framing turnIn(Shape shape, int direction) {
+        Framing turned = rotate(direction);
+        return shape == Shape.SQUARE ? turned : turned.rotate(direction);
+    }
+
     int pack() {
         return (Math.round(size * SCALE) << 21) | (Math.round(y * SCALE) << 12)
                 | (Math.round(x * SCALE) << 3) | (editing ? 4 : 0) | quarterTurns;

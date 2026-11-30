@@ -41,6 +41,8 @@ public final class CameraActivity extends Activity {
     private CropOverlay crop;
     private Framing framing = Framing.DEFAULT;
     private float aspect = 16f / 9;
+    private int surfaceWidth;
+    private int surfaceHeight;
     private boolean live;
     private Button edit;
     private Button left;
@@ -190,8 +192,8 @@ public final class CameraActivity extends Activity {
 
         LinearLayout turns = new LinearLayout(this);
         turns.setGravity(Gravity.CENTER_VERTICAL);
-        left = button("Rotate left", () -> setFraming(framing.rotate(-1)));
-        right = button("Rotate right", () -> setFraming(framing.rotate(1)));
+        left = button("Rotate left", () -> rotate(-1));
+        right = button("Rotate right", () -> rotate(1));
         angle = label("0°", 14);
         angle.setGravity(Gravity.CENTER);
         turns.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
@@ -268,8 +270,12 @@ public final class CameraActivity extends Activity {
         chromaPanel.setVisibility(live && service != null && service.isChromaMode() ? View.VISIBLE : View.GONE);
         sleep.setEnabled(live);
         stop.setEnabled(live);
-        if (service != null && aspect != service.aspect()) {
-            aspect = service.aspect();
+        if (service != null && service.videoWidth() > 0 && (surfaceWidth != service.videoWidth()
+                || surfaceHeight != service.videoHeight())) {
+            surfaceWidth = service.videoWidth();
+            surfaceHeight = service.videoHeight();
+            aspect = surfaceWidth / (float) surfaceHeight;
+            preview.getHolder().setFixedSize(surfaceWidth, surfaceHeight);
             preview.requestLayout();
         }
         framing = value;
@@ -285,8 +291,14 @@ public final class CameraActivity extends Activity {
         reset.setVisibility(square && framing.editing() ? View.VISIBLE : View.GONE);
         boolean rotation = live && service != null && service.canFrame();
         left.setEnabled(rotation);
+        right.setVisibility(square ? View.VISIBLE : View.GONE);
         right.setEnabled(rotation);
+        left.setText(square ? "Rotate left" : "Turn 180°");
         angle.setText(framing.quarterTurns() * 90 + "°");
+    }
+
+    private void rotate(int direction) {
+        if (service != null) setFraming(framing.turnIn(service.shape(), direction));
     }
 
     private void setFraming(Framing value) {

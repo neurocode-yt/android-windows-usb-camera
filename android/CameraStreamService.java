@@ -119,7 +119,7 @@ public final class CameraStreamService extends Service {
         shape = canFrame() ? Framing.Shape.fromWire(intent.getStringExtra("shape")) : Framing.Shape.LANDSCAPE;
         width = shape.width(profile);
         height = shape.height(profile);
-        framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false)
+        framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false).forShape(shape)
                 : Framing.DEFAULT;
         preview = new PhonePreview(width, height, this::onPreviewRendered);
         try {
@@ -155,7 +155,9 @@ public final class CameraStreamService extends Service {
     boolean isChromaMode() { return profile.chroma; }
     boolean canFrame() { return profile != CaptureProfile.NATIVE; }
     boolean isSquare() { return shape == Framing.Shape.SQUARE; }
-    float aspect() { return width > 0 && height > 0 ? (float) width / height : 16f / 9; }
+    Framing.Shape shape() { return shape; }
+    int videoWidth() { return width; }
+    int videoHeight() { return height; }
 
     ChromaSettings chromaSettings() { return chroma; }
 
@@ -409,7 +411,7 @@ public final class CameraStreamService extends Service {
 
     private void applyFraming(Framing value) {
         if (closed.get() || !canFrame()) return;
-        framing = isSquare() ? value : value.edit(false);
+        framing = isSquare() ? value : value.edit(false).forShape(shape);
         if (renderer != null) renderer.update(framing);
         updateUi(message, live);
         control(FRAMING, framing.pack());

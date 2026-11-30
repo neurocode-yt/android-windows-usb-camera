@@ -31,6 +31,17 @@ class Framing:
         x, y = (1 - self.y, self.x) if direction == 1 else (self.y, 1 - self.x)
         return replace(self, quarter_turns=self.quarter_turns + direction, x=x, y=y)
 
+    def for_shape(self, shape):
+        if shape == "portrait" and self.quarter_turns % 2 == 0:
+            return self.rotate(1)
+        if shape == "landscape" and self.quarter_turns % 2 != 0:
+            return self.rotate(-1)
+        return self
+
+    def turn_in(self, shape, direction):
+        turned = self.rotate(direction)
+        return turned if shape == "square" else turned.rotate(direction)
+
     def pack(self):
         x, y, size = (int(value * 511 + .5) for value in (self.x, self.y, self.size))
         return size << 21 | y << 12 | x << 3 | int(self.editing) << 2 | self.quarter_turns
