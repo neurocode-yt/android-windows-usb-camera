@@ -1,6 +1,6 @@
 # Reno USB Camera
 
-Use the OPPO Reno14 5G front camera as a Windows webcam over USB. Choose **Camera · 4K60** for the full-resolution feed or **Green screen · 1080p30** to key and replace the background on the phone. Both modes encode HEVC in hardware. The Windows app displays the measured capture rate. It handles video only.
+Use the OPPO Reno14 5G front camera as a Windows webcam over USB. Choose **Camera · 4K60** for the direct landscape feed, **Camera · 1080p30** for framing controls, or **Green screen · 1080p30** to also replace the background on the phone. All modes use hardware HEVC encoding. The Windows app displays the measured capture rate. It handles video only.
 
 ## Connect the phone
 
@@ -20,8 +20,10 @@ The Android and Windows previews show the composited picture. The phone fills th
 
 ## Preview, crop, and screens
 
+- Set **Frame** on Windows before starting. Choose **Landscape 16:9** for 1920 × 1080, **Portrait 9:16** for 1080 × 1920, or **Square 1:1** for 1080 × 1080 in either 1080p30 mode. Selecting Portrait or Square from the 4K60 mode selects Camera · 1080p30 so the phone can process the framing.
+- Use **Rotate left** or **Rotate right** on either device to turn the video in 90° steps in a 1080p30 mode. Portrait starts at 90°. If the image is upside down for how the phone is mounted, turn it twice. The frame size stays fixed while live, so a rotation that crosses between horizontal and vertical may add black margins.
+- For a square crop, choose **Square 1:1**, start the camera, and select **Edit square crop** on either preview. Drag inside the square to move it, or drag a corner to resize it. Select **Apply crop** when ready. **Reset square** restores the largest centered square. The feed shows the whole image inside the square canvas while editing, so apply the crop before recording.
 - **Show phone preview** and **Show PC preview** control the local views independently. Hiding a preview keeps the video feed running. The previews show the same framing that the camera sends to Windows.
-- **Center crop** works on both devices. At 100% you see the full frame. Move toward 40% for tighter framing. The percentage controls the width and height retained around the center. Changes sync between the two controls and apply to the outgoing feed. **Reset crop** returns to 100%.
 - **Phone screen off** is available on both devices. The phone uses a foreground camera service to keep sending video with the screen off. Press the phone's power button to see its screen again.
 - **PC screen off** turns off the laptop display while the app keeps Windows awake for capture. Move the mouse or press a key to see the screen again.
 - **Stop camera** on either device ends the session. You can also stop it through Android's camera notification. Closing the Windows app or disconnecting USB ends the feed.
@@ -29,6 +31,8 @@ The Android and Windows previews show the composited picture. The phone fills th
 ## Windows webcam
 
 Choose **Windows webcam** in Reno USB Camera. When the status shows a live feed, select **OBS Virtual Camera** in your desktop software. In OBS, use a **Video Capture Device** source with **Device Default** capture settings. Leave OBS's own **Start Virtual Camera** control off while Reno USB Camera supplies the frames. Match the OBS recording resolution and frame rate to the selected capture mode.
+
+After switching frame size in Reno, reopen the webcam source in your desktop app so it can request the new size.
 
 This mode publishes NV12 to the DirectShow virtual camera installed by OBS Studio. Windows applications choose which capture sizes and frame rates they accept. The app drops stale video under load to limit delay. The latency shown in this mode measures the time between the phone encoder and the Windows webcam buffer.
 
@@ -58,7 +62,7 @@ try {
 
 Open `dist/Reno USB Camera/Reno USB Camera.exe`. The Windows build uses the C# compiler supplied with .NET Framework 4. The launcher uses the installed Python libraries.
 
-From the Git checkout, run `python -m unittest discover -s tests -v` for the Windows checks. `./Test-ChromaGpu.ps1 -KeyStore ./local-signing.jks` runs synthetic edge and background tests through the production shader on the connected Android phone. Use the same SDK and signing environment variables as the Android build.
+From the Git checkout, run `python -m unittest discover -s tests -v` for the Windows checks. `./Test-ChromaGpu.ps1 -KeyStore ./local-signing.jks` tests chroma and framing through the production shader on the connected Android phone. Use the same SDK and signing environment variables as the Android build.
 
 ## License
 
