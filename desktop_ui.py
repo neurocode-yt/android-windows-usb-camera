@@ -6,7 +6,7 @@ import av
 
 from cuda_copy import CudaError
 from desktop_preview import DesktopPreview
-from reno_camera import CameraError, OBS_INPUT, PhoneControls, Stopped, run_stream, sleep_pc_display
+from reno_camera import CameraError, GREEN_SCREEN, NATIVE, OBS_INPUT, PhoneControls, Stopped, run_stream, sleep_pc_display
 
 
 def run_window():
@@ -15,16 +15,25 @@ def run_window():
 
     window = tk.Tk()
     window.title("Reno USB Camera")
-    window.geometry("640x615")
-    window.minsize(570, 590)
+    window.geometry("640x650")
+    window.minsize(570, 625)
     window.configure(background="#eef1f5")
     content = tk.Frame(window, bg="#eef1f5", padx=26, pady=23)
     content.pack(fill="both", expand=True)
     tk.Label(content, text="Reno USB Camera", font=("Segoe UI", 22, "bold"), fg="#102538", bg="#eef1f5").pack(anchor="w")
-    tk.Label(content, text="Front camera  ·  3840 × 2160  ·  60 fps target", font=("Segoe UI", 11), fg="#405466", bg="#eef1f5").pack(anchor="w", pady=(3, 8))
+    profile_info = tk.StringVar(value="Front camera · 3840 × 2160 · 60 fps target")
+    tk.Label(content, textvariable=profile_info, font=("Segoe UI", 11), fg="#405466", bg="#eef1f5").pack(anchor="w", pady=(3, 8))
     events = queue.SimpleQueue()
     status = tk.StringVar(value="Connect your Reno14 with a USB data cable.")
     tk.Label(content, textvariable=status, wraplength=530, justify="left", anchor="w", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(fill="x")
+
+    capture_row = tk.Frame(content, bg="#eef1f5")
+    capture_row.pack(anchor="w", pady=(8, 0))
+    tk.Label(capture_row, text="Capture mode", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(0, 8))
+    profiles = {"Camera · 4K60": NATIVE, "Green screen · 1080p30": GREEN_SCREEN}
+    capture_mode = tk.StringVar(value=next(iter(profiles)))
+    capture_picker = ttk.Combobox(capture_row, textvariable=capture_mode, state="readonly", width=24, values=tuple(profiles))
+    capture_picker.pack(side="left")
     row = tk.Frame(content, bg="#eef1f5")
     row.pack(anchor="w", pady=(8, 8))
     output = tk.StringVar(value="Windows webcam")
@@ -105,10 +114,10 @@ def run_window():
         status.set("Turning off the PC screen. Move the mouse or press a key to wake it.")
         window.after(850, sleep)
 
-    def worker(direct_obs, phone_controls):
+    def worker(direct_obs, phone_controls, profile):
         try:
             run_stream(stop, lambda message: events.put(("status", message)), direct_obs=direct_obs,
-                       controls=phone_controls, display=display)
+                       controls=phone_controls, display=display, profile=profile)
         except Stopped:
             pass
         except (CameraError, CudaError, OSError, ValueError, subprocess.SubprocessError, av.FFmpegError) as error:
@@ -127,10 +136,11 @@ def run_window():
         start_button.config(state="disabled")
         stop_button.config(state="normal")
         outputs.config(state="disabled")
+        capture_picker.config(state="disabled")
         display.error = None
         display.next_frame = 0.0
         controls = PhoneControls(lambda kind, value: events.put((kind, value)))
-        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls))
+        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls, profiles[capture_mode.get()]))
         job.start()
         refresh_preview()
 
@@ -172,6 +182,7 @@ def run_window():
                 start_button.config(state="normal")
                 stop_button.config(state="disabled")
                 outputs.config(state="readonly")
+                capture_picker.config(state="readonly")
                 set_live(False)
                 refresh_preview()
                 if not failed:
@@ -207,8 +218,17 @@ def run_window():
         else:
             hint.set("Select OBS Virtual Camera in your Windows app.")
             copy_button.pack_forget()
+        if profiles[capture_mode.get()] == GREEN_SCREEN:
+            hint.set(hint.get() + " Adjust the key and edges on the phone.")
+
+    def change_profile(event):
+        profile = profiles[capture_mode.get()]
+        width, height = profile.size
+        profile_info.set(f"Front camera · {width} × {height} · {profile.fps} fps target")
+        change_output(event)
 
     outputs.bind("<<ComboboxSelected>>", change_output)
+    capture_picker.bind("<<ComboboxSelected>>", change_profile)
     crop_slider.bind("<ButtonPress-1>", begin_crop, add="+")
     crop_slider.bind("<ButtonRelease-1>", apply_crop, add="+")
     crop_slider.bind("<KeyRelease>", apply_crop, add="+")
