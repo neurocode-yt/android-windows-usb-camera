@@ -147,6 +147,14 @@ public final class ChromaGpuSmoke extends Instrumentation {
                 near("portrait turn preserves top right", flipped[2], Color.WHITE);
                 near("portrait turn preserves bottom left", flipped[3], Color.GREEN);
                 near("portrait turn preserves bottom right", flipped[4], Color.BLUE);
+                int[] autoPortrait = drawQuadrants(source.get(), renderer, new Framing(0, false, .5f, .5f, 1, false, true));
+                near("upright landscape source fills portrait without turning", autoPortrait[1], Color.GREEN);
+                near("upright portrait has a top right corner", autoPortrait[2], Color.RED);
+                near("upright portrait has a bottom left corner", autoPortrait[3], Color.BLUE);
+                near("upright portrait has a bottom right corner", autoPortrait[4], Color.WHITE);
+                int[] squareInPortrait = drawQuadrants(source.get(), renderer, new Framing(0, false, .22f, .25f, .35f, true, false));
+                near("manual square fills the middle of portrait", squareInPortrait[0], Color.GREEN);
+                for (int i = 1; i < 5; i++) near("manual square is centered in portrait", squareInPortrait[i], Color.BLACK);
             }
         } finally {
             outputThread.quitSafely();

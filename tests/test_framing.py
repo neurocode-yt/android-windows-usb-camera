@@ -5,21 +5,25 @@ from reno_camera import CAMERA, NATIVE, VirtualCamera
 
 
 class FramingTests(unittest.TestCase):
-    def test_all_four_turns_keep_the_rotated_aspect_and_match_the_next_frame(self):
+    def test_all_four_turns_keep_the_rotated_aspect(self):
         landscape = Rect(0, 0, 1920, 1080)
         portrait = Rect(0, 0, 1080, 1920)
         framing = Framing()
         for angle in range(4):
             self.assertEqual(framing.quarter_turns, angle)
-            shape = "portrait" if angle % 2 else "landscape"
-            self.assertEqual(framing.matching_shape("landscape"), shape)
-            self.assertEqual(framing.matching_shape("square"), "square")
             matching = portrait if angle % 2 else landscape
             self.assertEqual(framing.source_rect(matching), matching)
             fitted = framing.source_rect(landscape if angle % 2 else portrait)
             self.assertAlmostEqual(fitted.width / fitted.height, 9 / 16 if angle % 2 else 16 / 9)
             framing = framing.rotate(1)
         self.assertEqual(framing, Framing())
+
+    def test_crop_and_auto_flags_survive_rotation_and_transport(self):
+        value = Framing(cropped=True, automatic=True).rotate(1)
+        decoded = Framing.unpack(value.pack())
+        self.assertTrue(decoded.cropped)
+        self.assertTrue(decoded.automatic)
+        self.assertEqual(decoded.quarter_turns, 1)
 
     def test_clockwise_rotation_preserves_the_crop_subject(self):
         value = Framing(0, True, .65, .32, .5)
