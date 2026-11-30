@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.usbcamera.renochromacheck">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+    <application android:label="Reno Chroma Test" android:debuggable="true" />
+    <instrumentation android:name="org.usbcamera.renolink.ChromaGpuSmoke"
+        android:targetPackage="org.usbcamera.renochromacheck" />
+</manifest>
