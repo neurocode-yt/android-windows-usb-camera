@@ -1,6 +1,6 @@
 # Reno USB Camera
 
-Use the OPPO Reno14 5G front camera as a Windows webcam over USB. The Android app requests 3840 × 2160 at 60 fps and encodes HEVC in hardware. The Windows app displays the measured capture rate. It handles video only.
+Use the OPPO Reno14 5G front camera as a Windows webcam over USB. Choose **Camera · 4K60** for the full-resolution feed or **Green screen · 1080p30** to key and replace the background on the phone. Both modes encode HEVC in hardware. The Windows app displays the measured capture rate. It handles video only.
 
 ## Connect the phone
 
@@ -9,6 +9,14 @@ Use the OPPO Reno14 5G front camera as a Windows webcam over USB. The Android ap
 3. Build the Android APK and the Windows launcher using the instructions below. Keep the launcher and APK in the same folder.
 4. Enable **USB debugging** on the unlocked phone, then connect it with a USB data cable and approve the PC. Keep **Wireless debugging** off.
 5. Close any app using the phone camera. Open `Reno USB Camera.exe` and click **Start camera**. The Windows app installs or updates the Android companion over USB.
+
+## Green screen
+
+1. Before starting the feed, choose **Green screen · 1080p30** in the Windows app. Then choose **Windows webcam** or **Direct OBS feed** as the output and click **Start camera**.
+2. On Android, pick a green, blue, or custom key color and a solid color or photo as the replacement background.
+3. Drag **Intensity** to change the range of colors removed. At zero the original picture is visible. **Clean up edge** trims the remaining fringe inward, and **Feather edge** softens the transition around the subject.
+
+The Android and Windows previews show the composited picture. The phone fills the keyed area before sending the video, so other desktop apps receive the same background. For an OBS scene that needs the subject as a transparent layer, use the Camera mode and apply OBS's Chroma Key filter to that source.
 
 ## Preview, crop, and screens
 
@@ -20,7 +28,7 @@ Use the OPPO Reno14 5G front camera as a Windows webcam over USB. The Android ap
 
 ## Windows webcam
 
-Choose **Windows webcam** in Reno USB Camera. When the status shows a live feed, select **OBS Virtual Camera** in your desktop software. In OBS, use a **Video Capture Device** source with **Device Default** capture settings. Leave OBS's own **Start Virtual Camera** control off while Reno USB Camera supplies the frames. For 4K60 recordings, set the OBS output to 3840 × 2160 and set **Common FPS Values** to 60.
+Choose **Windows webcam** in Reno USB Camera. When the status shows a live feed, select **OBS Virtual Camera** in your desktop software. In OBS, use a **Video Capture Device** source with **Device Default** capture settings. Leave OBS's own **Start Virtual Camera** control off while Reno USB Camera supplies the frames. Match the OBS recording resolution and frame rate to the selected capture mode.
 
 This mode publishes NV12 to the DirectShow virtual camera installed by OBS Studio. Windows applications choose which capture sizes and frame rates they accept. The app drops stale video under load to limit delay. The latency shown in this mode measures the time between the phone encoder and the Windows webcam buffer.
 
@@ -49,6 +57,8 @@ try {
 ```
 
 Open `dist/Reno USB Camera/Reno USB Camera.exe`. The Windows build uses the C# compiler supplied with .NET Framework 4. The launcher uses the installed Python libraries.
+
+From the Git checkout, run `python -m unittest discover -s tests -v` for the Windows checks. `./Test-ChromaGpu.ps1 -KeyStore ./local-signing.jks` runs synthetic edge and background tests through the production shader on the connected Android phone. Use the same SDK and signing environment variables as the Android build.
 
 ## License
 
