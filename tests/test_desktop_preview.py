@@ -1,0 +1,41 @@
+import queue
+import unittest
+
+import numpy as np
+
+from desktop_preview import DesktopPreview, ObsPreview
+
+
+class DesktopPreviewTests(unittest.TestCase):
+    def test_nv12_thumbnail_is_color_correct_and_replaces_the_previous_image(self):
+        preview = DesktopPreview()
+        preview.enabled.set()
+        y = np.full((2160, 3840), 16, dtype=np.uint8)
+        uv = np.full((1080, 3840), 128, dtype=np.uint8)
+        header = b"P6\n480 270\n255\n"
+
+        preview.from_nv12(y, uv)
+        preview.next_frame = 0
+        y.fill(235)
+        preview.from_nv12(y, uv)
+
+        image = preview.images.get_nowait()
+        self.assertEqual(image, header + bytes([255]) * (480 * 270 * 3))
+        self.assertEqual(preview.count, 2)
+        with self.assertRaises(queue.Empty):
+            preview.images.get_nowait()
+
+    def test_preview_waits_for_a_keyframe_after_falling_behind(self):
+        preview = DesktopPreview()
+        preview.enabled.set()
+        decoder = ObsPreview(preview, lambda: None)
+        decoder.offer(b"delta", False)
+        self.assertTrue(decoder.pending.empty())
+        decoder.offer(b"key", True)
+        self.assertEqual(decoder.pending.get_nowait(), (b"key", True))
+
+        for _ in range(decoder.pending.maxsize + 1):
+            decoder.offer(b"delta", False)
+        self.assertTrue(decoder.pending.empty())
+        decoder.offer(b"key2", True)
+        self.assertEqual(decoder.pending.get_nowait(), (b"key2", True))
