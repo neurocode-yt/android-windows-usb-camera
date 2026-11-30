@@ -16,6 +16,8 @@ class Framing:
     x: float = .5
     y: float = .5
     size: float = 1
+    cropped: bool = False
+    automatic: bool = False
 
     def __post_init__(self):
         turns = self.quarter_turns % 4
@@ -31,26 +33,16 @@ class Framing:
         x, y = (1 - self.y, self.x) if direction == 1 else (self.y, 1 - self.x)
         return replace(self, quarter_turns=self.quarter_turns + direction, x=x, y=y)
 
-    def for_shape(self, shape):
-        if shape == "portrait" and self.quarter_turns % 2 == 0:
-            return self.rotate(1)
-        if shape == "landscape" and self.quarter_turns % 2 != 0:
-            return self.rotate(-1)
-        return self
-
-    def matching_shape(self, shape):
-        if shape == "square":
-            return shape
-        return "portrait" if self.quarter_turns % 2 else "landscape"
-
     def pack(self):
         x, y, size = (int(value * 511 + .5) for value in (self.x, self.y, self.size))
-        return size << 21 | y << 12 | x << 3 | int(self.editing) << 2 | self.quarter_turns
+        return (int(self.automatic) << 31 | int(self.cropped) << 30 | size << 21
+                | y << 12 | x << 3 | int(self.editing) << 2 | self.quarter_turns)
 
     @classmethod
     def unpack(cls, value):
         return cls(value & 3, bool(value & 4), ((value >> 3) & 511) / 511,
-                   ((value >> 12) & 511) / 511, ((value >> 21) & 511) / 511)
+                   ((value >> 12) & 511) / 511, ((value >> 21) & 511) / 511,
+                   bool(value & (1 << 30)), bool(value & (1 << 31)))
 
     def source_rect(self, canvas):
         width, height = (9, 16) if self.quarter_turns % 2 else (16, 9)
