@@ -693,7 +693,7 @@ public final class CameraStreamService extends Service {
             if (closed.get() || request != backgroundRequest) return;
             Files.move(media.file().toPath(), motionFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
-            savedMotion = new BackgroundMedia(motionFile, media.gif(), media.width(), media.height());
+            savedMotion = media.atFile(motionFile);
             applyChromaValue(ChromaSettings.BACKGROUND, (chroma.backgroundColor() & 0xffffff) | ChromaSettings.MOTION);
         } catch (IOException error) {
             Log.w(TAG, "Could not save background loop", error);

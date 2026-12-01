@@ -414,7 +414,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 15:
+            if not version or int(version[1]) < 16:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():

@@ -17,6 +17,7 @@ import android.view.Surface;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Base64;
@@ -164,8 +165,42 @@ public final class ChromaGpuSmoke extends Instrumentation {
             int[] photo = draw(camera, renderer, options(56, 0, 0, replacement));
             near("a photo fills keyed pixels", photo[0], Color.YELLOW);
             verifyGif(camera, renderer);
+            verifyDissolve(camera, renderer);
         } finally {
             outputThread.quitSafely();
+        }
+    }
+
+    private void verifyDissolve(Surface camera, ChromaRenderer renderer) throws Exception {
+        File file = File.createTempFile("reno-test-transition", ".mp4", getTargetContext().getCacheDir());
+        try {
+            try (InputStream input = getTargetContext().getAssets().open("loop-dissolve.mp4");
+                 FileOutputStream output = new FileOutputStream(file)) {
+                input.transferTo(output);
+            }
+            BackgroundMedia media = BackgroundMedia.inspect(file);
+            if (media.openingFrame() == null) throw new AssertionError("Could not read the MP4 opening frame");
+            ChromaSettings loop = new ChromaSettings(true, ChromaSettings.GREEN, 56, 0, 0, BACKDROP, null, media);
+            boolean blueSeen = false;
+            int blends = 0, transitions = 0;
+            long deadline = SystemClock.uptimeMillis() + 5400;
+            while (SystemClock.uptimeMillis() < deadline && transitions < 2) {
+                int color = draw(camera, renderer, loop)[0];
+                int red = Color.red(color), blue = Color.blue(color);
+                if (red < 45 && blue > 170) blueSeen = true;
+                if (blueSeen && red > 50 && blue > 50) blends++;
+                if (blueSeen && red > 170 && blue < 45) {
+                    if (blends < 2) throw new AssertionError("MP4 loop cut without a dissolve");
+                    transitions++;
+                    blueSeen = false;
+                    blends = 0;
+                }
+                Thread.sleep(32);
+            }
+            if (transitions < 2) throw new AssertionError("Could not verify repeated MP4 transitions");
+            draw(camera, renderer, options(56, 0, 0, null));
+        } finally {
+            file.delete();
         }
     }
 

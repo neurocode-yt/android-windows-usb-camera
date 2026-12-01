@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Path "$build\classes", "$build\dex" -Force | Out-N
     "$PSScriptRoot\android\BackgroundMedia.java" "$PSScriptRoot\android\BackgroundLoop.java"
 & "$env:JAVA_HOME\bin\jar.exe" cf "$build\classes.jar" -C "$build\classes" .
 & "$tools\d8.bat" --lib $android --min-api 33 --output "$build\dex" "$build\classes.jar"
-& "$tools\aapt2.exe" link -o "$build\unsigned.apk" -I $android --manifest "$check\AndroidManifest.xml"
+& "$tools\aapt2.exe" link -o "$build\unsigned.apk" -I $android --manifest "$check\AndroidManifest.xml" -A "$check\assets"
 & "$env:JAVA_HOME\bin\jar.exe" uf "$build\unsigned.apk" -C "$build\dex" classes.dex
 & "$tools\zipalign.exe" -f 4 "$build\unsigned.apk" "$build\aligned.apk"
 $apk = Join-Path $build 'RenoChromaTest.apk'

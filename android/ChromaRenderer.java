@@ -57,6 +57,7 @@ final class ChromaRenderer implements AutoCloseable {
             uniform mat4 motionMatrix;
             uniform float hasBackgroundImage;
             uniform float hasMotion;
+            uniform float loopDissolve;
             uniform vec4 controls;
             uniform vec4 effects;
 
@@ -134,6 +135,10 @@ final class ChromaRenderer implements AutoCloseable {
                 if (hasMotion > 0.5) {
                     vec2 point = vec2(0.5) + (uv - vec2(0.5)) * motionScale;
                     vec4 frame = texture2D(motionImage, (motionMatrix * vec4(point, 0.0, 1.0)).xy);
+                    if (loopDissolve > 0.0) {
+                        vec4 opening = texture2D(backgroundImage, vec2(point.x, 1.0 - point.y));
+                        frame = mix(frame, opening, loopDissolve);
+                    }
                     backdrop = frame.rgb + (1.0 - frame.a) * backdrop;
                 } else if (hasBackgroundImage > 0.5) {
                     vec2 photoUv = vec2(0.5) + (vec2(uv.x, 1.0 - uv.y) - vec2(0.5)) * backgroundScale;
@@ -177,6 +182,7 @@ final class ChromaRenderer implements AutoCloseable {
     private int hasImageLocation;
     private int motionSamplerLocation;
     private int hasMotionLocation;
+    private int loopDissolveLocation;
     private int motionScaleLocation;
     private int motionMatrixLocation;
     private int controlsLocation;
@@ -263,6 +269,7 @@ final class ChromaRenderer implements AutoCloseable {
         hasImageLocation = uniform("hasBackgroundImage");
         motionSamplerLocation = uniform("motionImage");
         hasMotionLocation = uniform("hasMotion");
+        loopDissolveLocation = uniform("loopDissolve");
         motionScaleLocation = uniform("motionScale");
         motionMatrixLocation = uniform("motionMatrix");
         controlsLocation = uniform("controls");
@@ -385,6 +392,7 @@ final class ChromaRenderer implements AutoCloseable {
                 value.cleanup() / 100f, value.feather() / 100f);
         Bitmap photo = value.backgroundImage();
         GLES20.glUniform1f(hasImageLocation, photo == null ? 0 : 1);
+        if (media != null) photo = media.openingFrame();
         if (photo != null && photo != uploadedImage) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
             GLUtils.texImage2D(TEXTURE_2D, 0, photo, 0);
@@ -420,6 +428,7 @@ final class ChromaRenderer implements AutoCloseable {
             if (backgroundLoop.sample()) {
                 GLES20.glUniform1f(hasMotionLocation, 1);
                 GLES20.glUniformMatrix4fv(motionMatrixLocation, 1, false, backgroundLoop.transform(), 0);
+                GLES20.glUniform1f(loopDissolveLocation, backgroundLoop.dissolve());
             }
         } catch (RuntimeException error) {
             motionError(activeMedia);
@@ -444,6 +453,7 @@ final class ChromaRenderer implements AutoCloseable {
         if (program != 0) {
             GLES20.glUniform1i(motionSamplerLocation, 0);
             GLES20.glUniform1f(hasMotionLocation, 0);
+            GLES20.glUniform1f(loopDissolveLocation, 0);
         }
     }
 

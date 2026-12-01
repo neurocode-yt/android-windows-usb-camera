@@ -27,6 +27,11 @@ final class BackgroundLoop implements AutoCloseable {
     private volatile boolean closed;
     private boolean pending;
     private boolean ready;
+    private int durationMs;
+    private int positionMs;
+    private long positionAt;
+    private long nextPositionCheck;
+    private long textureTime;
 
     BackgroundLoop(int textureName, Handler compositor, Runnable failed) {
         this.compositor = compositor;
@@ -53,6 +58,7 @@ final class BackgroundLoop implements AutoCloseable {
             try {
                 prepared.setVolume(0, 0);
                 prepared.setLooping(true);
+                if (media.openingFrame() != null) durationMs = prepared.getDuration();
                 prepared.start();
             } catch (IllegalStateException error) {
                 reportFailure();
@@ -110,12 +116,34 @@ final class BackgroundLoop implements AutoCloseable {
             pending = false;
             texture.updateTexImage();
             texture.getTransformMatrix(transform);
+            long timestamp = texture.getTimestamp();
+            if (timestamp < textureTime) nextPositionCheck = 0;
+            textureTime = timestamp;
             ready = true;
         }
         return ready;
     }
 
     float[] transform() { return transform; }
+
+    float dissolve() {
+        if (durationMs <= 0) return 0;
+        long now = SystemClock.uptimeMillis();
+        if (now >= nextPositionCheck) {
+            positionMs = player.getCurrentPosition();
+            positionAt = now;
+            int untilDissolve = durationMs - Math.min(400, durationMs / 4) - positionMs;
+            nextPositionCheck = now + Math.max(32, Math.min(250, untilDissolve));
+        }
+        return dissolveAt(durationMs, positionMs + (int) (now - positionAt));
+    }
+
+    static float dissolveAt(int duration, int position) {
+        int transition = Math.min(400, duration / 4);
+        if (transition <= 0) return 0;
+        float t = Math.max(0f, Math.min(1f, (position - (duration - transition)) / (float) transition));
+        return t * t * (3 - 2 * t);
+    }
 
     @Override public void close() {
         closed = true;
