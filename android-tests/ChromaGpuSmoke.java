@@ -37,6 +37,7 @@ public final class ChromaGpuSmoke extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
+            verifySensorCoordinates();
             verify();
             verifyFraming(Framing.Shape.SQUARE);
             verifyFraming(Framing.Shape.PORTRAIT);
@@ -45,6 +46,32 @@ public final class ChromaGpuSmoke extends Instrumentation {
         } catch (Exception | AssertionError failure) {
             result.putString("stream", "\nReno chroma GPU check failed. " + failure + "\n");
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private static void verifySensorCoordinates() {
+        // The same non-square crop appears on a regular producer, a rotated camera and
+        // a rotated, mirrored front camera. Framing must receive the same sensor coordinates.
+        float[][] transforms = {
+                { .8f, 0, 0, 0, 0, -.6f, 0, 0, 0, 0, 1, 0, .1f, .8f, 0, 1 },
+                { 0, .6f, 0, 0, .8f, 0, 0, 0, 0, 0, 1, 0, .1f, .2f, 0, 1 },
+                { 0, -.6f, 0, 0, .8f, 0, 0, 0, 0, 0, 1, 0, .1f, .8f, 0, 1 },
+                { 0, .6f, 0, 0, -.8f, 0, 0, 0, 0, 0, 1, 0, .9f, .2f, 0, 1 }
+        };
+        for (float[] texture : transforms) {
+            float[] result = new float[16];
+            ChromaRenderer.sensorCoordinates(texture, result);
+            for (int i = 0; i < result.length; i++) {
+                if (Math.abs(transforms[0][i] - result[i]) > .0001f) {
+                    throw new AssertionError("Camera buffer crop changed at matrix element " + i);
+                }
+            }
+        }
+        int[] angles = {0, 3, 3, 1};
+        for (int i = 0; i < angles.length; i++) {
+            if (ChromaRenderer.naturalTurns(transforms[i]) != angles[i]) {
+                throw new AssertionError("Texture orientation changed under mirroring");
+            }
         }
     }
 
