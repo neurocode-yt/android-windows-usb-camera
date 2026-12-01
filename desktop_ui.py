@@ -24,7 +24,7 @@ def run_window():
     content = tk.Frame(window, bg="#eef1f5", padx=26, pady=23)
     content.pack(fill="both", expand=True)
     tk.Label(content, text="Reno USB Camera", font=("Segoe UI", 22, "bold"), fg="#102538", bg="#eef1f5").pack(anchor="w")
-    profile_info = tk.StringVar(value="Front camera · 3840 × 2160 · 60 fps target")
+    profile_info = tk.StringVar()
     tk.Label(content, textvariable=profile_info, font=("Segoe UI", 11), fg="#405466", bg="#eef1f5").pack(anchor="w", pady=(3, 8))
     events = queue.SimpleQueue()
     status = tk.StringVar(value="Connect your Reno14 with a USB data cable.")
@@ -35,8 +35,9 @@ def run_window():
     tk.Label(capture_row, text="Capture mode", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(0, 8))
     native_mode = "Camera · 4K60"
     framed_mode = "Camera · 1080p30"
-    profiles = {native_mode: NATIVE, framed_mode: CAMERA, "Green screen · 1080p30": GREEN_SCREEN}
-    capture_mode = tk.StringVar(value=next(iter(profiles)))
+    green_screen_mode = "Green screen · 1080p30"
+    profiles = {native_mode: NATIVE, framed_mode: CAMERA, green_screen_mode: GREEN_SCREEN}
+    capture_mode = tk.StringVar(value=green_screen_mode)
     capture_picker = ttk.Combobox(capture_row, textvariable=capture_mode, state="readonly", width=24, values=tuple(profiles))
     capture_picker.pack(side="left")
     tk.Label(capture_row, text="Frame", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(12, 8))
@@ -350,7 +351,7 @@ def run_window():
     tk.Label(content, textvariable=hint, wraplength=530, justify="left", font=("Segoe UI", 10),
              fg="#405466", bg="#eef1f5").pack(anchor="w")
     window.protocol("WM_DELETE_WINDOW", close)
-    refresh_framing()
+    change_profile(None)
     window.after(80, poll)
     window.mainloop()
 

@@ -12,7 +12,7 @@ Use the OPPO Reno14 5G front or rear camera as a Windows webcam over USB. Choose
 
 ## Green screen
 
-1. Before starting the feed, choose **Green screen · 1080p30** in the Windows app. Then choose **Windows webcam** or **Direct OBS feed** as the output and click **Start camera**.
+1. The Windows app opens with **Green screen · 1080p30** selected. Choose **Windows webcam** or **Direct OBS feed** as the output and click **Start camera**.
 2. On Android, pick a green, blue, or custom key color and a solid color or photo as the replacement background.
 3. Drag **Intensity** to change the range of colors removed. At zero the original picture is visible. **Clean up edge** trims the remaining fringe inward, and **Feather edge** softens the transition around the subject.
 
