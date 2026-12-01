@@ -16,13 +16,13 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.util.Locale;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 final class ChromaPanel extends LinearLayout {
     private static final int INK = 0xff102538;
     private static final int WHITE = 0xfff5f5f2;
     private static final int BLACK = 0xff000000;
-    private final Consumer<ChromaSettings> changed;
+    private final BiConsumer<Integer, Integer> changed;
     private final Runnable choosePhoto;
     private final CheckBox enabled;
     private final LinearLayout options;
@@ -36,7 +36,7 @@ final class ChromaPanel extends LinearLayout {
     private Bitmap image;
     private boolean loading;
 
-    ChromaPanel(Context context, Consumer<ChromaSettings> changed, Runnable choosePhoto) {
+    ChromaPanel(Context context, BiConsumer<Integer, Integer> changed, Runnable choosePhoto) {
         super(context);
         this.changed = changed;
         this.choosePhoto = choosePhoto;
@@ -62,13 +62,13 @@ final class ChromaPanel extends LinearLayout {
         colors.addView(key, new LayoutParams(0, -2, 1));
         colors.addView(background, new LayoutParams(0, -2, 1));
         options.addView(colors);
-        intensity = new Slider("Intensity");
-        cleanup = new Slider("Clean up edge");
-        feather = new Slider("Feather edge");
+        intensity = new Slider("Intensity", ChromaSettings.INTENSITY);
+        cleanup = new Slider("Clean up edge", ChromaSettings.CLEANUP);
+        feather = new Slider("Feather edge", ChromaSettings.FEATHER);
 
         enabled.setOnCheckedChangeListener((button, checked) -> {
             options.setVisibility(checked ? View.VISIBLE : View.GONE);
-            apply();
+            if (!loading) changed.accept(ChromaSettings.ENABLED, checked ? 1 : 0);
         });
         load(ChromaSettings.DEFAULT);
     }
@@ -85,18 +85,6 @@ final class ChromaPanel extends LinearLayout {
         feather.set(value.feather());
         refreshLabels();
         loading = false;
-    }
-
-    void setPhoto(Bitmap photo) {
-        image = photo;
-        refreshLabels();
-        apply();
-    }
-
-    private void apply() {
-        if (loading) return;
-        changed.accept(new ChromaSettings(enabled.isChecked(), keyColor, intensity.value(), cleanup.value(),
-                feather.value(), backgroundColor, image));
     }
 
     private void refreshLabels() {
@@ -149,7 +137,7 @@ final class ChromaPanel extends LinearLayout {
     private void updateKey(int value) {
         keyColor = value;
         refreshLabels();
-        apply();
+        changed.accept(ChromaSettings.KEY, value & 0xffffff);
     }
 
     private void selectBackground() {
@@ -167,7 +155,7 @@ final class ChromaPanel extends LinearLayout {
                     };
                     image = null;
                     refreshLabels();
-                    apply();
+                    changed.accept(ChromaSettings.BACKGROUND, backgroundColor & 0xffffff);
                 }).show();
     }
 
@@ -185,8 +173,9 @@ final class ChromaPanel extends LinearLayout {
         private final String title;
         private final TextView label;
         private final SeekBar bar;
+        private boolean dragging;
 
-        Slider(String title) {
+        Slider(String title, int command) {
             this.title = title;
             label = new TextView(getContext());
             label.setTextColor(INK);
@@ -198,17 +187,16 @@ final class ChromaPanel extends LinearLayout {
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar view, int value, boolean fromUser) {
                     label.setText(title + " · " + value);
-                    if (fromUser) apply();
+                    if (fromUser) changed.accept(command, value);
                 }
-                @Override public void onStartTrackingTouch(SeekBar view) { }
-                @Override public void onStopTrackingTouch(SeekBar view) { }
+                @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
+                @Override public void onStopTrackingTouch(SeekBar view) { dragging = false; }
             });
             options.addView(bar, new LayoutParams(-1, dp(36)));
         }
 
-        int value() { return bar.getProgress(); }
-
         void set(int value) {
+            if (dragging) return;
             bar.setProgress(value);
             label.setText(title + " · " + value);
         }

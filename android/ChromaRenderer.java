@@ -53,7 +53,7 @@ final class ChromaRenderer implements AutoCloseable {
             uniform vec2 backgroundScale;
             uniform float hasBackgroundImage;
             uniform vec4 controls;
-            uniform vec2 effects;
+            uniform vec4 effects;
 
             vec3 cameraAt(vec2 p) {
                 vec2 topLeft = vec2(p.x, 1.0 - p.y);
@@ -65,9 +65,18 @@ final class ChromaRenderer implements AutoCloseable {
                 vec2 sampleUv = (cameraMatrix * vec4(point.x, 1.0 - point.y, 0.0, 1.0)).xy;
                 return texture2D(cameraImage, sampleUv).rgb;
             }
-            vec3 vividColor(vec3 color) {
-                if (effects.y <= 0.0) return color;
+            vec3 grade(vec3 color) {
+                if (effects.w != 0.0) color = clamp(color * exp2(effects.w), 0.0, 1.0);
+                if (effects.y <= 0.0 || effects.z < 0.5) return color;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                if (effects.z > 1.5 && effects.z < 2.5) {
+                    vec3 soft = 0.5 + (mix(vec3(luma), color, 0.86) - 0.5) * 0.82;
+                    return mix(color, soft, effects.y);
+                }
+                if (effects.z > 2.5) {
+                    vec3 tint = effects.z < 3.5 ? vec3(1.14, 1.025, 0.89) : vec3(0.90, 1.008, 1.15);
+                    return clamp(color * mix(vec3(1.0), tint, effects.y), 0.0, 1.0);
+                }
                 float spread = max(max(color.r, color.g), color.b) - min(min(color.r, color.g), color.b);
                 float saturation = 1.0 + effects.y * mix(0.44, 0.22, spread);
                 vec3 saturated = mix(vec3(luma), color, saturation);
@@ -91,7 +100,7 @@ final class ChromaRenderer implements AutoCloseable {
                 }
                 vec3 foreground = cameraAt(uv);
                 if (controls.x < 0.5 || controls.y <= 0.0) {
-                    gl_FragColor = vec4(vividColor(foreground), 1.0);
+                    gl_FragColor = vec4(grade(foreground), 1.0);
                     return;
                 }
                 vec2 key = chroma(keyColor);
@@ -122,7 +131,7 @@ final class ChromaRenderer implements AutoCloseable {
                     vec4 photo = texture2D(backgroundImage, photoUv);
                     backdrop = photo.rgb + (1.0 - photo.a) * backdrop;
                 }
-                gl_FragColor = vec4(mix(backdrop, vividColor(foreground), alpha), 1.0);
+                gl_FragColor = vec4(mix(backdrop, grade(foreground), alpha), 1.0);
             }
             """;
 
@@ -285,7 +294,8 @@ final class ChromaRenderer implements AutoCloseable {
             }
             VideoEffects current = effects;
             if (current != appliedEffects) {
-                GLES20.glUniform2f(effectsLocation, current.mirrored() ? 1 : 0, current.vivid() / 100f);
+                GLES20.glUniform4f(effectsLocation, current.mirrored() ? 1 : 0, current.vivid() / 100f,
+                        current.look(), (current.exposure() - 50) / 50f);
                 appliedEffects = current;
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);

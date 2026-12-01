@@ -8,6 +8,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -30,12 +32,15 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.AtomicFile;
 import android.util.Range;
 import android.view.Surface;
 import android.view.OrientationEventListener;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -43,6 +48,9 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class CameraStreamService extends Service {
     private static final String TAG = "RenoUsbCamera";
@@ -55,17 +63,25 @@ public final class CameraStreamService extends Service {
     private static final int PHONE_PREVIEW = 3;
     private static final int MIRROR = 4;
     private static final int VIVID = 5;
+    private static final int PHOTO_UPLOAD = 12, PREVIEW_SETTING = 13, LOOK = 14, EXPOSURE = 15, PHOTO_ERROR = 16;
+    private static final int MAX_PHOTO_BYTES = 12 * 1024 * 1024;
     private static final long CONTROL = -1L;
 
     private final HandlerThread worker = new HandlerThread("reno-camera");
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final IBinder binder = new LocalBinder();
+    private final ExecutorService photoWorker = Executors.newSingleThreadExecutor();
     private volatile CaptureProfile profile = CaptureProfile.NATIVE;
     private Framing.Shape shape = Framing.Shape.LANDSCAPE;
     private int width;
     private int height;
     private volatile ChromaSettings chroma = ChromaSettings.DEFAULT;
+    private String initialChroma;
+    private Bitmap savedPhoto;
+    private AtomicFile photoFile;
+    private int photoRequest;
+    private volatile boolean phonePreview = true;
     private volatile VideoEffects effects = VideoEffects.OFF;
     private PhonePreview preview;
     private volatile ChromaRenderer renderer;
@@ -127,13 +143,17 @@ public final class CameraStreamService extends Service {
         started = true;
         profile = CaptureProfile.fromWire(intent.getStringExtra("profile"));
         rearCamera = "rear".equals(intent.getStringExtra("lens"));
+        initialChroma = intent.getStringExtra("chroma");
+        phonePreview = intent.getBooleanExtra("phone_preview", true);
+        photoFile = new AtomicFile(new File(getFilesDir(), "settings-background.png"));
         shape = canFrame() ? Framing.Shape.fromWire(intent.getStringExtra("shape")) : Framing.Shape.LANDSCAPE;
         width = shape.width(profile);
         height = shape.height(profile);
         framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false)
                 : Framing.DEFAULT;
         if (canFrame()) {
-            effects = new VideoEffects(intent.getBooleanExtra("mirror", false), intent.getIntExtra("vivid", 0));
+            effects = new VideoEffects(intent.getBooleanExtra("mirror", false), intent.getIntExtra("vivid", 0),
+                    intent.getIntExtra("look", 0), intent.getIntExtra("exposure", 50));
         }
         preview = new PhonePreview(width, height, this::onPreviewRendered);
         try {
@@ -176,13 +196,19 @@ public final class CameraStreamService extends Service {
 
     void setMirror(boolean value) { handler.post(() -> applyMirror(value)); }
     void setVivid(int value) { handler.post(() -> applyVivid(value)); }
+    void setLook(int value) { handler.post(() -> applyLook(value)); }
+    void setExposure(int value) { handler.post(() -> applyExposure(value)); }
+    void setPhonePreview(boolean value) { handler.post(() -> applyPhonePreview(value)); }
+    boolean phonePreview() { return phonePreview; }
 
     ChromaSettings chromaSettings() { return chroma; }
 
-    void setChroma(ChromaSettings settings) {
-        chroma = settings;
-        ChromaRenderer active = renderer;
-        if (active != null) active.update(settings);
+    void setChromaValue(int command, int value) {
+        handler.post(() -> applyChromaValue(command, value));
+    }
+
+    void setBackgroundPhoto(Bitmap value) {
+        handler.post(() -> queuePhoto(() -> value));
     }
 
     private void updateUi(String text, boolean streaming) {
@@ -227,6 +253,16 @@ public final class CameraStreamService extends Service {
     @SuppressLint("MissingPermission")
     private void start(String token) {
         try {
+            if (profile.chroma) {
+                if (photoFile.getBaseFile().isFile()) {
+                    try {
+                        savedPhoto = BackgroundPhoto.decode(ImageDecoder.createSource(ByteBuffer.wrap(photoFile.readFully())));
+                    } catch (IOException | RuntimeException error) {
+                        Log.w(TAG, "Saved background could not be loaded", error);
+                    }
+                }
+                chroma = ChromaSettings.fromWire(initialChroma, savedPhoto);
+            }
             CameraManager manager = getSystemService(CameraManager.class);
             String selectedId = null;
             int facing = rearCamera ? CameraCharacteristics.LENS_FACING_BACK : CameraCharacteristics.LENS_FACING_FRONT;
@@ -312,6 +348,19 @@ public final class CameraStreamService extends Service {
                     setMirror(value == 1);
                 } else if (command == VIVID && value >= 0 && value <= 100) {
                     setVivid(value);
+                } else if (ChromaSettings.valid(command, value)) {
+                    setChromaValue(command, value);
+                } else if (command == PREVIEW_SETTING && (value == 0 || value == 1)) {
+                    setPhonePreview(value == 1);
+                } else if (command == LOOK && value >= 0 && value < VideoEffects.LOOKS.length) {
+                    setLook(value);
+                } else if (command == EXPOSURE && value >= 0 && value <= 100) {
+                    setExposure(value);
+                } else if (command == PHOTO_UPLOAD) {
+                    if (value < 1 || value > MAX_PHOTO_BYTES) throw new IOException("Invalid photo size");
+                    byte[] image = new byte[value];
+                    input.readFully(image);
+                    handler.post(() -> queuePhoto(() -> BackgroundPhoto.decode(ImageDecoder.createSource(ByteBuffer.wrap(image)))));
                 }
             }
         } catch (IOException error) {
@@ -450,6 +499,14 @@ public final class CameraStreamService extends Service {
                         control(FRAMING, framing.pack());
                         control(MIRROR, effects.mirrored() ? 1 : 0);
                         control(VIVID, effects.vivid());
+                        control(LOOK, effects.look());
+                        control(EXPOSURE, effects.exposure());
+                        control(PREVIEW_SETTING, phonePreview ? 1 : 0);
+                        if (profile.chroma) {
+                            for (int command = ChromaSettings.ENABLED; command <= ChromaSettings.BACKGROUND; command++) {
+                                control(command, chroma.value(command));
+                            }
+                        }
                     } catch (Exception error) {
                         close(error.toString());
                     }
@@ -483,18 +540,78 @@ public final class CameraStreamService extends Service {
 
     private void applyMirror(boolean value) {
         if (closed.get() || !canFrame() || effects.mirrored() == value) return;
-        effects = new VideoEffects(value, effects.vivid());
+        effects = new VideoEffects(value, effects.vivid(), effects.look(), effects.exposure());
         if (renderer != null) renderer.update(effects);
         applyFraming(framing.flipHorizontally());
         control(MIRROR, value ? 1 : 0);
     }
 
     private void applyVivid(int value) {
-        if (closed.get() || !canFrame() || effects.vivid() == value) return;
-        effects = new VideoEffects(effects.mirrored(), value);
+        applyEffects(new VideoEffects(effects.mirrored(), value, effects.look(), effects.exposure()), VIVID);
+    }
+
+    private void applyLook(int value) {
+        if (value != 0 && effects.vivid() == 0) applyVivid(55);
+        applyEffects(new VideoEffects(effects.mirrored(), effects.vivid(), value, effects.exposure()), LOOK);
+    }
+
+    private void applyExposure(int value) {
+        applyEffects(new VideoEffects(effects.mirrored(), effects.vivid(), effects.look(), value), EXPOSURE);
+    }
+
+    private void applyEffects(VideoEffects next, int command) {
+        if (closed.get() || !canFrame() || effects.equals(next)) return;
+        effects = next;
         if (renderer != null) renderer.update(effects);
         updateUi(message, live);
-        control(VIVID, effects.vivid());
+        control(command, command == LOOK ? next.look() : command == EXPOSURE ? next.exposure() : next.vivid());
+    }
+
+    private void applyPhonePreview(boolean value) {
+        if (closed.get() || phonePreview == value) return;
+        phonePreview = value;
+        updateUi(message, live);
+        control(PREVIEW_SETTING, value ? 1 : 0);
+    }
+
+    private void applyChromaValue(int command, int value) {
+        if (closed.get() || !profile.chroma || !ChromaSettings.valid(command, value)) return;
+        if (command == ChromaSettings.BACKGROUND) {
+            photoRequest++;
+            if ((value & ChromaSettings.PHOTO) != 0 && savedPhoto == null) control(PHOTO_ERROR, 0);
+        }
+        chroma = chroma.withValue(command, value, savedPhoto);
+        if (renderer != null) renderer.update(chroma);
+        updateUi(message, live);
+        control(command, chroma.value(command));
+    }
+
+    private void queuePhoto(Callable<Bitmap> load) {
+        if (closed.get() || !profile.chroma) return;
+        int request = ++photoRequest;
+        photoWorker.execute(() -> {
+            FileOutputStream stream = null;
+            try {
+                Bitmap photo = load.call();
+                stream = photoFile.startWrite();
+                if (!photo.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw new IOException("Photo encoding failed");
+                photoFile.finishWrite(stream);
+                handler.post(() -> {
+                    savedPhoto = photo;
+                    if (request == photoRequest) {
+                        applyChromaValue(ChromaSettings.BACKGROUND, chroma.value(ChromaSettings.BACKGROUND) | ChromaSettings.PHOTO);
+                    }
+                });
+            } catch (Exception error) {
+                if (stream != null) photoFile.failWrite(stream);
+                handler.post(() -> {
+                    if (request == photoRequest) {
+                        updateUi("Could not use that background photo", live);
+                        control(PHOTO_ERROR, 0);
+                    }
+                });
+            }
+        });
     }
 
     private void control(int command, int value) {
@@ -516,6 +633,7 @@ public final class CameraStreamService extends Service {
 
     private void close(String reason) {
         if (!closed.compareAndSet(false, true)) return;
+        photoWorker.shutdown();
         if (orientationListener != null) orientationListener.disable();
         Log.i(TAG, reason);
         closeSockets();

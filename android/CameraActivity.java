@@ -1,6 +1,7 @@
 package org.usbcamera.renolink;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -8,7 +9,6 @@ import android.content.ServiceConnection;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Insets;
 import android.os.Bundle;
@@ -56,17 +56,21 @@ public final class CameraActivity extends Activity {
     private TextView vividLabel;
     private SeekBar vivid;
     private boolean draggingVivid;
+    private Button look;
+    private SeekBar exposure;
+    private TextView exposureLabel;
+    private boolean draggingExposure;
     private Button sleep;
     private Button stop;
     private ChromaPanel chromaPanel;
+    private ChromaSettings shownChroma;
     private Bitmap pendingBackground;
 
     private final ServiceConnection binding = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((CameraStreamService.LocalBinder) binder).service();
-            chromaPanel.load(service.chromaSettings());
             if (pendingBackground != null) {
-                chromaPanel.setPhoto(pendingBackground);
+                service.setBackgroundPhoto(pendingBackground);
                 pendingBackground = null;
             }
             service.setListener(CameraActivity.this::updateState);
@@ -83,7 +87,10 @@ public final class CameraActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(createControls());
-        if (state != null) showPreview.setChecked(state.getBoolean("preview", true));
+        if (state != null) {
+            showPreview.setChecked(state.getBoolean("preview", true));
+            updatePreview();
+        }
         updateState("Waiting for Windows…", false, Framing.DEFAULT);
     }
 
@@ -100,6 +107,10 @@ public final class CameraActivity extends Activity {
                     .putExtra("lens", getIntent().getStringExtra("lens"))
                     .putExtra("mirror", getIntent().getBooleanExtra("mirror", false))
                     .putExtra("vivid", getIntent().getIntExtra("vivid", 0))
+                    .putExtra("look", getIntent().getIntExtra("look", 0))
+                    .putExtra("exposure", getIntent().getIntExtra("exposure", 50))
+                    .putExtra("phone_preview", getIntent().getBooleanExtra("phone_preview", true))
+                    .putExtra("chroma", getIntent().getStringExtra("chroma"))
                     .putExtra("framing", getIntent().getIntExtra("framing", Framing.DEFAULT.pack())));
         }
         if (!bound) bound = bindService(target, binding, 0);
@@ -184,8 +195,8 @@ public final class CameraActivity extends Activity {
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(controls);
-        chromaPanel = new ChromaPanel(this, value -> {
-            if (service != null) service.setChroma(value);
+        chromaPanel = new ChromaPanel(this, (command, value) -> {
+            if (service != null) service.setChromaValue(command, value);
         }, this::pickBackground);
         chromaPanel.setVisibility(View.GONE);
 
@@ -193,9 +204,9 @@ public final class CameraActivity extends Activity {
         showPreview.setText("Show phone preview");
         showPreview.setTextColor(0xff102538);
         showPreview.setChecked(true);
-        showPreview.setOnCheckedChangeListener((button, checked) -> {
-            preview.setVisibility(checked ? View.VISIBLE : View.INVISIBLE);
-            connectPreview();
+        showPreview.setOnClickListener(button -> {
+            if (service != null) service.setPhonePreview(showPreview.isChecked());
+            updatePreview();
             refreshFraming();
         });
         controls.addView(showPreview);
@@ -231,20 +242,44 @@ public final class CameraActivity extends Activity {
             if (service != null) service.setMirror(mirror.isChecked());
         });
         effects.addView(mirror);
-        vividLabel = label("Vivid · 0%", 14);
+        look = button("Look · Original", () -> {
+            if (service == null) return;
+            new AlertDialog.Builder(this).setTitle("Camera look")
+                    .setSingleChoiceItems(VideoEffects.LOOKS, service.effects().look(), (dialog, which) -> {
+                        if (service != null) service.setLook(which);
+                        dialog.dismiss();
+                    }).show();
+        });
+        effects.addView(look);
+        vividLabel = label("Filter strength · 0%", 14);
         effects.addView(vividLabel);
         vivid = new SeekBar(this);
         vivid.setMax(100);
-        vivid.setContentDescription("Vivid strength");
+        vivid.setContentDescription("Filter strength");
         vivid.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                vividLabel.setText("Vivid · " + value + "%");
+                vividLabel.setText("Filter strength · " + value + "%");
                 if (fromUser && service != null) service.setVivid(value);
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { draggingVivid = true; }
             @Override public void onStopTrackingTouch(SeekBar bar) { draggingVivid = false; }
         });
         effects.addView(vivid, new LinearLayout.LayoutParams(-1, dp(36)));
+        exposureLabel = label("Exposure · 0", 14);
+        effects.addView(exposureLabel);
+        exposure = new SeekBar(this);
+        exposure.setMax(100);
+        exposure.setProgress(50);
+        exposure.setContentDescription("Exposure");
+        exposure.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                exposureLabel.setText("Exposure · " + (value > 50 ? "+" : "") + (2 * (value - 50)));
+                if (fromUser && service != null) service.setExposure(value);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { draggingExposure = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) { draggingExposure = false; }
+        });
+        effects.addView(exposure, new LinearLayout.LayoutParams(-1, dp(36)));
         controls.addView(effects);
         controls.addView(chromaPanel);
 
@@ -281,18 +316,11 @@ public final class CameraActivity extends Activity {
         ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), data.getData());
         new Thread(() -> {
             try {
-                Bitmap photo = ImageDecoder.decodeBitmap(source, (decoder, info, ignored) -> {
-                    int width = info.getSize().getWidth();
-                    int height = info.getSize().getHeight();
-                    float scale = Math.min(1f, 1920f / Math.max(width, height));
-                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
-                    decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-                });
+                Bitmap photo = BackgroundPhoto.decode(source);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     if (service == null) pendingBackground = photo;
-                    else chromaPanel.setPhoto(photo);
+                    else service.setBackgroundPhoto(photo);
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> Toast.makeText(this, "Could not open that photo", Toast.LENGTH_SHORT).show());
@@ -304,10 +332,25 @@ public final class CameraActivity extends Activity {
         if (service != null) service.setPreviewSurface(showPreview.isChecked() ? surface : null);
     }
 
+    private void updatePreview() {
+        preview.setVisibility(showPreview.isChecked() ? View.VISIBLE : View.INVISIBLE);
+        connectPreview();
+    }
+
     private void updateState(String text, boolean live, Framing value) {
         this.live = live;
         status.setText(text);
         chromaPanel.setVisibility(live && service != null && service.isChromaMode() ? View.VISIBLE : View.GONE);
+        if (service != null) {
+            if (shownChroma != service.chromaSettings()) {
+                shownChroma = service.chromaSettings();
+                chromaPanel.load(shownChroma);
+            }
+            if (showPreview.isChecked() != service.phonePreview()) {
+                showPreview.setChecked(service.phonePreview());
+                updatePreview();
+            }
+        }
         sleep.setEnabled(live);
         stop.setEnabled(live);
         if (service != null && service.videoWidth() > 0 && (surfaceWidth != service.videoWidth()
@@ -329,7 +372,10 @@ public final class CameraActivity extends Activity {
         if (rotation) {
             VideoEffects settings = service.effects();
             mirror.setChecked(settings.mirrored());
+            look.setText("Look · " + VideoEffects.LOOKS[settings.look()]);
             if (!draggingVivid) vivid.setProgress(settings.vivid());
+            vivid.setEnabled(settings.look() != 0);
+            if (!draggingExposure) exposure.setProgress(settings.exposure());
         }
         crop.show(framing, rotation && framing.editing() && showPreview.isChecked(), aspect);
         edit.setVisibility(rotation ? View.VISIBLE : View.GONE);

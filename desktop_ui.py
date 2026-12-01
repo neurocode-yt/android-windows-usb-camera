@@ -6,20 +6,24 @@ from dataclasses import replace
 import av
 
 from cuda_copy import CudaError
+from desktop_chroma import ChromaDialog, prepare_photo
 from desktop_crop import PreviewCanvas
 from desktop_preview import DesktopPreview
 from framing import Framing
 from reno_camera import CAMERA, CameraError, GREEN_SCREEN, NATIVE, OBS_INPUT, PhoneControls, Stopped, run_stream, sleep_pc_display
+from settings import EXPOSURE, LOOK, LOOK_NAMES, PHONE_PREVIEW_SETTING, Preferences, SettingsStore
 
 
 def run_window():
     import tkinter as tk
     from tkinter import ttk
 
+    store = SettingsStore()
+    saved = store.load()
     window = tk.Tk()
     window.title("Reno USB Camera")
-    window.geometry("655x690")
-    window.minsize(595, 665)
+    window.geometry("655x720")
+    window.minsize(595, 695)
     window.configure(background="#eef1f5")
     content = tk.Frame(window, bg="#eef1f5", padx=26, pady=23)
     content.pack(fill="both", expand=True)
@@ -37,28 +41,30 @@ def run_window():
     framed_mode = "Camera · 1080p30"
     green_screen_mode = "Green screen · 1080p30"
     profiles = {native_mode: NATIVE, framed_mode: CAMERA, green_screen_mode: GREEN_SCREEN}
-    capture_mode = tk.StringVar(value=green_screen_mode)
+    capture_mode = tk.StringVar(value=next(label for label, profile in profiles.items() if profile.token == saved.mode))
     capture_picker = ttk.Combobox(capture_row, textvariable=capture_mode, state="readonly", width=24, values=tuple(profiles))
     capture_picker.pack(side="left")
     tk.Label(capture_row, text="Frame", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(12, 8))
     shapes = {"Landscape 16:9": "landscape", "Portrait 9:16": "portrait", "Square 1:1": "square"}
-    shape = tk.StringVar(value=next(iter(shapes)))
+    shape = tk.StringVar(value=next(label for label, value in shapes.items() if value == saved.shape))
     shape_picker = ttk.Combobox(capture_row, textvariable=shape, state="readonly", width=16, values=tuple(shapes))
     shape_picker.pack(side="left")
     tk.Label(capture_row, text="Lens", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(12, 8))
-    lens = tk.StringVar(value="Front")
+    lens = tk.StringVar(value=saved.lens.title())
     lens_picker = ttk.Combobox(capture_row, textvariable=lens, state="readonly", width=7, values=("Front", "Rear"))
     lens_picker.pack(side="left")
     row = tk.Frame(content, bg="#eef1f5")
     row.pack(anchor="w", pady=(8, 8))
-    output = tk.StringVar(value="Windows webcam")
+    output_modes = {"Windows webcam": "webcam", "Direct OBS feed": "obs"}
+    output = tk.StringVar(value=next(label for label, value in output_modes.items() if value == saved.output))
     hint = tk.StringVar(value="Select OBS Virtual Camera in your Windows app.")
     outputs = ttk.Combobox(row, textvariable=output, state="readonly", width=18,
-                           values=("Windows webcam", "Direct OBS feed"))
+                           values=tuple(output_modes))
     outputs.pack(side="left", padx=(0, 8))
 
     display = DesktopPreview()
-    show_preview = tk.BooleanVar(value=True)
+    show_preview = tk.BooleanVar(value=saved.pc_preview)
+    show_phone = tk.BooleanVar(value=saved.phone_preview)
     viewport = tk.Frame(content, height=278, background="#102538")
     viewport.pack(fill="x", pady=(0, 7))
     viewport.pack_propagate(False)
@@ -84,14 +90,27 @@ def run_window():
                                                         else replace(framing, cropped=False)))
     effects_row = tk.Frame(content, bg="#eef1f5")
     effects_row.pack(fill="x", pady=(0, 7))
-    mirrored = tk.BooleanVar(value=False)
+    mirrored = tk.BooleanVar(value=saved.mirror)
     mirror_box = ttk.Checkbutton(effects_row, text="Mirror video", variable=mirrored, command=lambda: change_mirror())
     mirror_box.pack(side="left", padx=(0, 15))
-    vivid = tk.DoubleVar(value=0)
-    vivid_text = tk.StringVar(value="Vivid · 0%")
-    ttk.Label(effects_row, textvariable=vivid_text, width=14, background="#eef1f5").pack(side="left")
+    look = tk.StringVar(value=LOOK_NAMES[saved.look])
+    look_picker = ttk.Combobox(effects_row, textvariable=look, state="readonly", width=10, values=LOOK_NAMES)
+    look_picker.pack(side="left", padx=(0, 10))
+    vivid = tk.DoubleVar(value=saved.strength)
+    vivid_text = tk.StringVar(value=f"Strength · {saved.strength}%")
+    ttk.Label(effects_row, textvariable=vivid_text, width=15, background="#eef1f5").pack(side="left")
     vivid_scale = ttk.Scale(effects_row, from_=0, to=100, variable=vivid, command=lambda value: change_vivid(value))
     vivid_scale.pack(side="left", fill="x", expand=True)
+    lighting = tk.Frame(content, bg="#eef1f5")
+    lighting.pack(fill="x", pady=(0, 7))
+    exposure = tk.DoubleVar(value=saved.exposure)
+    exposure_text = tk.StringVar(value=f"Exposure · {2 * (saved.exposure - 50):+d}" if saved.exposure != 50 else "Exposure · 0")
+    ttk.Label(lighting, textvariable=exposure_text, width=15, background="#eef1f5").pack(side="left")
+    exposure_scale = ttk.Scale(lighting, from_=0, to=100, variable=exposure,
+                               command=lambda value: change_exposure(value))
+    exposure_scale.pack(side="left", fill="x", expand=True, padx=(0, 10))
+    chroma_button = ttk.Button(lighting, text="Green screen settings…", command=lambda: show_chroma())
+    chroma_button.pack(side="right")
     screen_controls = tk.Frame(content, bg="#eef1f5")
     screen_controls.pack(fill="x", pady=(1, 7))
 
@@ -102,10 +121,39 @@ def run_window():
     failed = False
     live = False
     dragging_vivid = False
-    framing = Framing(automatic=True)
+    dragging_exposure = False
+    framing = saved.framing
+    chroma = saved.chroma
+    chroma_dialog = None
+    save_timer = None
 
     def selected_profile():
         return profiles[capture_mode.get()].with_shape(shapes[shape.get()])
+
+    def snapshot():
+        profile = selected_profile()
+        return Preferences(mode=profile.token, shape=profile.shape, output=output_modes[output.get()],
+                           lens=lens.get().lower(), framing=framing, mirror=mirrored.get(),
+                           look=LOOK_NAMES.index(look.get()), strength=round(vivid.get()), exposure=round(exposure.get()),
+                           pc_preview=show_preview.get(), phone_preview=show_phone.get(), chroma=chroma)
+
+    def save_settings():
+        nonlocal save_timer
+        if save_timer is not None:
+            window.after_cancel(save_timer)
+            save_timer = None
+        try:
+            store.save(snapshot())
+        except OSError as error:
+            status.set(f"Could not save settings · {error}")
+
+    def save_soon():
+        nonlocal save_timer
+        if closing:
+            return
+        if save_timer is not None:
+            window.after_cancel(save_timer)
+        save_timer = window.after(350, save_settings)
 
     def set_live(value):
         nonlocal live
@@ -135,8 +183,14 @@ def run_window():
         for button in (turn_left, turn_right):
             button.config(state="normal" if can_turn else "disabled")
         auto.config(state="normal" if can_turn and adjustable and not framing.automatic else "disabled")
-        for widget in (mirror_box, vivid_scale):
-            widget.config(state="normal" if can_turn and adjustable else "disabled")
+        effects_ready = can_turn and adjustable
+        for widget in (mirror_box, exposure_scale):
+            widget.config(state="normal" if effects_ready else "disabled")
+        look_picker.config(state="readonly" if effects_ready else "disabled")
+        vivid_scale.config(state="normal" if effects_ready and look.get() != LOOK_NAMES[0] else "disabled")
+        chroma_button.config(state="normal" if selected_profile().chroma else "disabled")
+        if chroma_dialog is not None and chroma_dialog.window.winfo_exists():
+            chroma_dialog.load(chroma, live and selected_profile().chroma)
         if adjustable:
             if not edit_crop.winfo_manager():
                 edit_crop.pack(side="left", padx=(0, 8))
@@ -158,6 +212,7 @@ def run_window():
         refresh_framing()
         if live and controls:
             controls.frame(framing)
+        save_soon()
 
     def rotate(direction):
         if capture_mode.get() == native_mode:
@@ -170,6 +225,7 @@ def run_window():
             controls.mirror(mirrored.get())
         else:
             set_framing(replace(framing, x=1 - framing.x))
+        save_soon()
 
     def mark_vivid_drag(value):
         nonlocal dragging_vivid
@@ -177,9 +233,71 @@ def run_window():
 
     def change_vivid(value):
         strength = round(float(value))
-        vivid_text.set(f"Vivid · {strength}%")
+        vivid_text.set(f"Strength · {strength}%")
         if live and controls:
             controls.vivid(strength)
+        save_soon()
+
+    def change_look(_event):
+        choice = LOOK_NAMES.index(look.get())
+        if live and controls:
+            controls.setting(LOOK, choice)
+        if choice and vivid.get() == 0:
+            vivid.set(55)
+            change_vivid(55)
+        refresh_framing()
+        save_soon()
+
+    def mark_exposure_drag(value):
+        nonlocal dragging_exposure
+        dragging_exposure = value
+
+    def show_exposure(value):
+        offset = 2 * (value - 50)
+        exposure_text.set(f"Exposure · {offset:+d}" if offset else "Exposure · 0")
+
+    def change_exposure(value):
+        level = round(float(value))
+        show_exposure(level)
+        if live and controls:
+            controls.setting(EXPOSURE, level)
+        save_soon()
+
+    def change_chroma(command, value):
+        nonlocal chroma
+        chroma = chroma.with_value(command, value)
+        if live and controls and selected_profile().chroma:
+            controls.setting(command, value)
+        if chroma_dialog is not None and chroma_dialog.window.winfo_exists():
+            chroma_dialog.load(chroma, live and selected_profile().chroma)
+        save_soon()
+
+    def choose_photo(path):
+        selected_controls = controls
+
+        def prepare():
+            try:
+                events.put(("photo", (selected_controls, prepare_photo(path))))
+            except (av.FFmpegError, OSError, ValueError, StopIteration, IndexError):
+                events.put(("notice", "Could not open that photo. Try a JPEG or PNG image."))
+
+        threading.Thread(target=prepare, daemon=True, name="background-photo").start()
+
+    def show_chroma():
+        nonlocal chroma_dialog
+        if chroma_dialog is None or not chroma_dialog.window.winfo_exists():
+            chroma_dialog = ChromaDialog(window, chroma, change_chroma, choose_photo, live and selected_profile().chroma)
+        else:
+            chroma_dialog.window.lift()
+
+    def toggle_pc_preview():
+        refresh_preview()
+        save_soon()
+
+    def toggle_phone_preview():
+        if live and controls:
+            controls.setting(PHONE_PREVIEW_SETTING, show_phone.get())
+        save_soon()
 
     def turn_off_pc():
         def sleep():
@@ -191,11 +309,12 @@ def run_window():
         status.set("Turning off the PC screen. Move the mouse or press a key to wake it.")
         window.after(850, sleep)
 
-    def worker(direct_obs, phone_controls, profile, initial, selected_lens, initial_mirror, initial_vivid):
+    def worker(phone_controls, profile, prefs):
         try:
-            run_stream(stop, lambda message: events.put(("status", message)), direct_obs=direct_obs,
-                       controls=phone_controls, display=display, profile=profile, framing=initial,
-                       lens=selected_lens, mirror=initial_mirror, vivid=initial_vivid)
+            run_stream(stop, lambda message: events.put(("status", message)), direct_obs=prefs.output == "obs",
+                       controls=phone_controls, display=display, profile=profile, framing=prefs.framing,
+                       lens=prefs.lens, mirror=prefs.mirror, vivid=prefs.strength, look=prefs.look,
+                       exposure=prefs.exposure, phone_preview=prefs.phone_preview, chroma=prefs.chroma)
         except Stopped:
             pass
         except (CameraError, CudaError, OSError, ValueError, subprocess.SubprocessError, av.FFmpegError) as error:
@@ -220,8 +339,7 @@ def run_window():
         display.error = None
         display.next_frame = 0.0
         controls = PhoneControls(lambda kind, value: events.put((kind, value)))
-        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls, selected_profile(),
-                                                   framing, lens.get().lower(), mirrored.get(), round(vivid.get())))
+        job = threading.Thread(target=worker, args=(controls, selected_profile(), snapshot()))
         job.start()
         refresh_preview()
 
@@ -233,6 +351,7 @@ def run_window():
 
     def close():
         nonlocal closing
+        save_settings()
         if job and job.is_alive():
             closing = True
             request_stop()
@@ -240,7 +359,7 @@ def run_window():
             window.destroy()
 
     def poll():
-        nonlocal failed, job, framing
+        nonlocal failed, job, framing, chroma
         while not events.empty():
             kind, message = events.get()
             if kind == "error":
@@ -250,19 +369,44 @@ def run_window():
                 status.set(message)
             elif kind == "notice":
                 status.set(message)
-            elif kind == "framing" and not stop.is_set():
+            elif kind == "photo":
+                selected_controls, data = message
+                if live and selected_controls is controls:
+                    controls.photo(data)
+            elif kind == "framing":
                 if capture_mode.get() != native_mode:
                     framing = message
-                set_live(True)
-            elif kind == "mirror" and live and capture_mode.get() != native_mode:
+                    save_soon()
+                if not stop.is_set():
+                    set_live(True)
+            elif kind == "mirror" and capture_mode.get() != native_mode:
                 mirrored.set(message)
-            elif kind == "vivid" and live and capture_mode.get() != native_mode and not dragging_vivid:
+                save_soon()
+            elif kind == "vivid" and capture_mode.get() != native_mode and not dragging_vivid:
                 vivid.set(message)
-                vivid_text.set(f"Vivid · {message}%")
+                vivid_text.set(f"Strength · {message}%")
+                save_soon()
+            elif kind == "look" and capture_mode.get() != native_mode:
+                look.set(LOOK_NAMES[message])
+                refresh_framing()
+                save_soon()
+            elif kind == "exposure" and capture_mode.get() != native_mode and not dragging_exposure:
+                exposure.set(message)
+                show_exposure(message)
+                save_soon()
+            elif kind == "phone_preview_setting":
+                show_phone.set(message)
+                save_soon()
+            elif kind == "chroma":
+                chroma = chroma.with_value(*message)
+                if chroma_dialog is not None and chroma_dialog.window.winfo_exists():
+                    chroma_dialog.load(chroma, live and selected_profile().chroma)
+                save_soon()
             elif kind == "done":
                 job = None
                 framing = replace(framing, editing=False)
                 if closing:
+                    save_settings()
                     window.destroy()
                     return
                 start_button.config(state="normal")
@@ -320,13 +464,15 @@ def run_window():
         profile = selected_profile()
         width, height = profile.size
         profile_info.set(f"{lens.get()} camera · {width} × {height} · {profile.fps} fps target")
-        preview_height = (min(420, max(display.HEIGHT, window.winfo_screenheight() - 490))
+        preview_height = (min(420, max(display.HEIGHT, window.winfo_screenheight() - 520))
                           if profile.shape == "portrait" else display.HEIGHT)
         if display.max_height != preview_height:
             display.max_height = preview_height
             viewport.configure(height=preview_height + 8)
-            window.geometry(f"{max(window.winfo_width(), 595)}x{690 + preview_height - display.HEIGHT}")
+            window.geometry(f"{max(window.winfo_width(), 595)}x{720 + preview_height - display.HEIGHT}")
         refresh_framing()
+        if event is not None:
+            save_soon()
 
     def change_shape(event):
         selected = selected_profile().shape
@@ -335,13 +481,18 @@ def run_window():
         refresh_framing()
         change_profile(event)
 
-    outputs.bind("<<ComboboxSelected>>", change_output)
+    outputs.bind("<<ComboboxSelected>>", lambda event: (change_output(event), save_soon()))
     capture_picker.bind("<<ComboboxSelected>>", change_profile)
     shape_picker.bind("<<ComboboxSelected>>", change_shape)
     lens_picker.bind("<<ComboboxSelected>>", change_profile)
+    look_picker.bind("<<ComboboxSelected>>", change_look)
     vivid_scale.bind("<ButtonPress-1>", lambda event: mark_vivid_drag(True), add=True)
     vivid_scale.bind("<ButtonRelease-1>", lambda event: mark_vivid_drag(False), add=True)
-    tk.Checkbutton(screen_controls, text="Show PC preview", variable=show_preview, command=refresh_preview,
+    exposure_scale.bind("<ButtonPress-1>", lambda event: mark_exposure_drag(True), add=True)
+    exposure_scale.bind("<ButtonRelease-1>", lambda event: mark_exposure_drag(False), add=True)
+    tk.Checkbutton(screen_controls, text="Show PC preview", variable=show_preview, command=toggle_pc_preview,
+                   background="#eef1f5", activebackground="#eef1f5").pack(side="left", padx=(0, 10))
+    tk.Checkbutton(screen_controls, text="Show phone preview", variable=show_phone, command=toggle_phone_preview,
                    background="#eef1f5", activebackground="#eef1f5").pack(side="left", padx=(0, 10))
     phone_screen = ttk.Button(screen_controls, text="Phone screen off", state="disabled",
                               command=lambda: controls.sleep() if live and controls else None)

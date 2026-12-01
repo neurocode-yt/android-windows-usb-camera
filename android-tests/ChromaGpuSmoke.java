@@ -118,6 +118,18 @@ public final class ChromaGpuSmoke extends Instrumentation {
             }
             int[] vividKeyed = draw(camera, renderer, options(56, 0, 0, null));
             near("vivid leaves the replacement background and keying intact", vividKeyed[1], BACKDROP);
+            renderer.update(new VideoEffects(false, 100, 3, 50));
+            int warm = draw(camera, renderer, options(0, 0, 0, null))[1];
+            renderer.update(new VideoEffects(false, 100, 4, 50));
+            int cool = draw(camera, renderer, options(0, 0, 0, null))[1];
+            if (Color.red(warm) <= Color.red(cool) || Color.blue(cool) <= Color.blue(warm)) {
+                throw new AssertionError("Warm and Cool did not bias opposite color channels");
+            }
+            renderer.update(new VideoEffects(false, 0, 0, 70));
+            int brighter = draw(camera, renderer, options(0, 0, 0, null))[1];
+            if (Color.green(brighter) <= Color.green(original[1])) {
+                throw new AssertionError("Exposure did not brighten Original");
+            }
             renderer.update(VideoEffects.OFF);
 
             int[] gentle = draw(camera, renderer, options(8, 0, 0, null));

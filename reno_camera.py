@@ -26,6 +26,8 @@ from av.video.reformatter import VideoReformatter
 from cuda_copy import CudaCopy, CudaError
 from desktop_preview import ObsPreview
 from framing import Framing
+from settings import (CHROMA_FIELDS, EXPOSURE, LOOK, LOOK_NAMES, MAX_PHOTO_BYTES, PHOTO_ERROR, PHOTO_UPLOAD,
+                      PHONE_PREVIEW_SETTING, ChromaOptions)
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -53,6 +55,10 @@ class CaptureProfile:
     size: tuple[int, int]
     fps: int
     shape: str = "landscape"
+
+    @property
+    def chroma(self):
+        return self.token == "chroma"
 
     def with_shape(self, shape):
         long_edge, short_edge = max(self.size), min(self.size)
@@ -293,6 +299,14 @@ class PhoneControls:
     def vivid(self, value):
         self.pending.put((VIVID, max(0, min(100, int(value)))))
 
+    def setting(self, command, value):
+        self.pending.put((command, int(value)))
+
+    def photo(self, data):
+        if not 0 < len(data) <= MAX_PHOTO_BYTES:
+            raise ValueError("The background image is too large.")
+        self.pending.put((PHOTO_UPLOAD, data))
+
     def sleep(self):
         self.pending.put((PHONE_SLEEP, 0))
 
@@ -319,7 +333,9 @@ class PhoneControls:
                 return
             if command == PHONE_SLEEP:
                 self.sleep_phone(executable)
-            elif command in (FRAMING, MIRROR, VIVID):
+            elif command == PHOTO_UPLOAD:
+                sock.sendall(CONTROL.pack(command, len(value)) + value)
+            else:
                 sock.sendall(CONTROL.pack(command, value))
 
     def receive(self, data, executable):
@@ -336,10 +352,21 @@ class PhoneControls:
             self.state_changed("mirror", bool(value))
         elif command == VIVID and 0 <= value <= 100:
             self.state_changed("vivid", value)
+        elif command in CHROMA_FIELDS and value <= CHROMA_FIELDS[command][1]:
+            self.state_changed("chroma", (command, value))
+        elif command == PHONE_PREVIEW_SETTING and value in (0, 1):
+            self.state_changed("phone_preview_setting", bool(value))
+        elif command == LOOK and value < len(LOOK_NAMES):
+            self.state_changed("look", value)
+        elif command == EXPOSURE and value <= 100:
+            self.state_changed("exposure", value)
+        elif command == PHOTO_ERROR:
+            self.state_changed("notice", "Could not use that background photo on the phone.")
 
 
 def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None,
-               profile=NATIVE, framing=Framing(), lens="front", mirror=False, vivid=0):
+               profile=NATIVE, framing=Framing(), lens="front", mirror=False, vivid=0,
+               look=None, exposure=50, phone_preview=True, chroma=ChromaOptions()):
     if profile.token == NATIVE.token and profile.shape != "landscape":
         raise CameraError("Choose a 1080p30 mode for crop, portrait, or rotation.")
     if lens not in ("front", "rear"):
@@ -347,6 +374,8 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
     packed = replace(framing, editing=False).pack()
     if packed >= 1 << 31:
         packed -= 1 << 32
+    if look is None:
+        look = int(bool(vivid))
     executable = find_adb()
     port = None
     launched = False
@@ -357,7 +386,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 13:
+            if not version or int(version[1]) < 14:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
@@ -376,7 +405,10 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
             response = adb(executable, "shell", "am", "start", "-W", "-S", "-n", COMPONENT,
                            "--es", "channel", token, "--es", "profile", profile.token, "--es", "shape", profile.shape,
                            "--ei", "framing", str(packed), "--es", "lens", lens, "--ez", "mirror",
-                           "true" if mirror else "false", "--ei", "vivid", str(max(0, min(100, int(vivid)))))
+                           "true" if mirror else "false", "--ei", "vivid", str(max(0, min(100, int(vivid)))),
+                           "--ei", "look", str(look), "--ei", "exposure", str(exposure),
+                           "--ez", "phone_preview", "true" if phone_preview else "false",
+                           "--es", "chroma", chroma.wire())
             launched = True
             if "Error:" in response or "Exception" in response:
                 raise CameraError(response)
