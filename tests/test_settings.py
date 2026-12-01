@@ -3,10 +3,18 @@ import unittest
 from pathlib import Path
 
 from framing import Framing
-from settings import PHOTO_FLAG, ChromaOptions, Preferences, SettingsStore
+from settings import BACKGROUND, MOTION_FLAG, PHOTO_FLAG, ChromaOptions, Preferences, SettingsStore
 
 
 class SettingsTests(unittest.TestCase):
+    def test_saved_loop_survives_a_restart_without_replacing_the_photo_flag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            loop = ChromaOptions().with_value(BACKGROUND, MOTION_FLAG | 0x192431)
+            store.save(Preferences(chroma=loop))
+            self.assertEqual(store.load().chroma, loop)
+        self.assertEqual(loop.with_value(BACKGROUND, MOTION_FLAG | PHOTO_FLAG), loop)
+
     def test_a_new_instance_restores_the_last_applied_preferences(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"

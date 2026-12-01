@@ -12,10 +12,14 @@ import android.media.ImageReader;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.view.Surface;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -159,8 +163,37 @@ public final class ChromaGpuSmoke extends Instrumentation {
             replacement.eraseColor(Color.YELLOW);
             int[] photo = draw(camera, renderer, options(56, 0, 0, replacement));
             near("a photo fills keyed pixels", photo[0], Color.YELLOW);
+            verifyGif(camera, renderer);
         } finally {
             outputThread.quitSafely();
+        }
+    }
+
+    private void verifyGif(Surface camera, ChromaRenderer renderer) throws Exception {
+        // A 16x16 red/blue GIF with an encoded repeat count of one.
+        byte[] fixture = Base64.getDecoder().decode(
+                "R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEBAAAh+QQADgAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEOAAEALAAAAAAQABAAgQAA/wAAAAAAAAAAAAgdAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw==");
+        File file = File.createTempFile("reno-test-loop", ".gif", getTargetContext().getCacheDir());
+        try {
+            try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(fixture); }
+            ChromaSettings loop = new ChromaSettings(true, ChromaSettings.GREEN, 56, 0, 0, BACKDROP, null,
+                    BackgroundMedia.inspect(file));
+            int last = 0;
+            int changes = 0;
+            long deadline = SystemClock.uptimeMillis() + 1800;
+            while (SystemClock.uptimeMillis() < deadline && changes < 5) {
+                int color = draw(camera, renderer, loop)[0];
+                if ((distance(color, Color.RED) < 16 || distance(color, Color.BLUE) < 16)
+                        && (last == 0 || distance(color, last) > 60)) {
+                    last = color;
+                    changes++;
+                }
+                Thread.sleep(30);
+            }
+            if (changes < 5) throw new AssertionError("GIF advance or looping failed. Changes: " + changes);
+            draw(camera, renderer, options(56, 0, 0, null));
+        } finally {
+            file.delete();
         }
     }
 

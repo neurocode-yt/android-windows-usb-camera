@@ -19,7 +19,8 @@ New-Item -ItemType Directory -Path "$build\classes", "$build\dex" -Force | Out-N
 
 & "$env:JAVA_HOME\bin\javac.exe" --release 17 -cp $android -d "$build\classes" `
     "$check\ChromaGpuSmoke.java" "$PSScriptRoot\android\ChromaRenderer.java" "$PSScriptRoot\android\ChromaSettings.java" `
-    "$PSScriptRoot\android\Framing.java" "$PSScriptRoot\android\CaptureProfile.java" "$PSScriptRoot\android\VideoEffects.java"
+    "$PSScriptRoot\android\Framing.java" "$PSScriptRoot\android\CaptureProfile.java" "$PSScriptRoot\android\VideoEffects.java" `
+    "$PSScriptRoot\android\BackgroundMedia.java" "$PSScriptRoot\android\BackgroundLoop.java"
 & "$env:JAVA_HOME\bin\jar.exe" cf "$build\classes.jar" -C "$build\classes" .
 & "$tools\d8.bat" --lib $android --min-api 33 --output "$build\dex" "$build\classes.jar"
 & "$tools\aapt2.exe" link -o "$build\unsigned.apk" -I $android --manifest "$check\AndroidManifest.xml"

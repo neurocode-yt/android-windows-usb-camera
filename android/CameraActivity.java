@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.net.Uri;
 import android.graphics.Insets;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -32,6 +33,7 @@ import android.widget.Toast;
 
 public final class CameraActivity extends Activity {
     private static final int PICK_BACKGROUND = 32;
+    private static final int PICK_MOTION = 33;
     private CameraStreamService service;
     private boolean bound;
     private boolean started;
@@ -65,6 +67,7 @@ public final class CameraActivity extends Activity {
     private ChromaPanel chromaPanel;
     private ChromaSettings shownChroma;
     private Bitmap pendingBackground;
+    private Uri pendingMotion;
 
     private final ServiceConnection binding = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -72,6 +75,10 @@ public final class CameraActivity extends Activity {
             if (pendingBackground != null) {
                 service.setBackgroundPhoto(pendingBackground);
                 pendingBackground = null;
+            }
+            if (pendingMotion != null) {
+                service.setBackgroundMotion(pendingMotion);
+                pendingMotion = null;
             }
             service.setListener(CameraActivity.this::updateState);
             connectPreview();
@@ -197,7 +204,7 @@ public final class CameraActivity extends Activity {
         scroll.addView(controls);
         chromaPanel = new ChromaPanel(this, (command, value) -> {
             if (service != null) service.setChromaValue(command, value);
-        }, this::pickBackground);
+        }, this::pickBackground, this::pickMotion);
         chromaPanel.setVisibility(View.GONE);
 
         showPreview = new CheckBox(this);
@@ -308,11 +315,25 @@ public final class CameraActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void pickMotion() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"video/mp4", "image/gif"});
+        startActivityForResult(picker, PICK_MOTION);
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != PICK_BACKGROUND || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == PICK_MOTION) {
+            if (service == null) pendingMotion = data.getData();
+            else service.setBackgroundMotion(data.getData());
+            return;
+        }
+        if (requestCode != PICK_BACKGROUND) return;
         ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), data.getData());
         new Thread(() -> {
             try {

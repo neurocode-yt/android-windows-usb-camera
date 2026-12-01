@@ -1,12 +1,28 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
 from framing import Framing
 from reno_camera import CONTROL, FRAMING, MIRROR, PHONE_PREVIEW, PHONE_SLEEP, VIVID, PhoneControls
-from settings import EXPOSURE, KEY_COLOR, LOOK, PHOTO_UPLOAD, PHONE_PREVIEW_SETTING
+from settings import EXPOSURE, KEY_COLOR, LOOK, MOTION_UPLOAD, PHOTO_UPLOAD, PHONE_PREVIEW_SETTING
 
 
 class PhoneControlsTests(unittest.TestCase):
+    def test_background_file_is_sent_after_its_length_header(self):
+        controls = PhoneControls(Mock())
+        socket = Mock()
+        payload = b"GIF89a" * (64 * 1024)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "loop.gif"
+            path.write_bytes(payload)
+            controls.motion(path)
+            controls.send_pending(socket, "adb.exe")
+        chunks = [call.args[0] for call in socket.sendall.call_args_list]
+        self.assertEqual(chunks[0], CONTROL.pack(MOTION_UPLOAD, len(payload)))
+        self.assertEqual(b"".join(chunks[1:]), payload)
+        self.assertTrue(all(len(chunk) <= 256 * 1024 for chunk in chunks[1:]))
+
     def test_phone_settings_and_photo_payload_round_trip(self):
         changed = Mock()
         controls = PhoneControls(changed)

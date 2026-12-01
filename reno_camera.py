@@ -26,8 +26,8 @@ from av.video.reformatter import VideoReformatter
 from cuda_copy import CudaCopy, CudaError
 from desktop_preview import ObsPreview
 from framing import Framing
-from settings import (CHROMA_FIELDS, EXPOSURE, LOOK, LOOK_NAMES, MAX_PHOTO_BYTES, PHOTO_ERROR, PHOTO_UPLOAD,
-                      PHONE_PREVIEW_SETTING, ChromaOptions)
+from settings import (CHROMA_FIELDS, EXPOSURE, LOOK, LOOK_NAMES, MAX_MOTION_BYTES, MAX_PHOTO_BYTES, MOTION_UPLOAD,
+                      PHOTO_ERROR, PHOTO_UPLOAD, PHONE_PREVIEW_SETTING, ChromaOptions)
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -307,6 +307,9 @@ class PhoneControls:
             raise ValueError("The background image is too large.")
         self.pending.put((PHOTO_UPLOAD, data))
 
+    def motion(self, path):
+        self.pending.put((MOTION_UPLOAD, Path(path)))
+
     def sleep(self):
         self.pending.put((PHONE_SLEEP, 0))
 
@@ -331,12 +334,37 @@ class PhoneControls:
                 command, value = self.pending.get_nowait()
             except queue.Empty:
                 return
-            if command == PHONE_SLEEP:
-                self.sleep_phone(executable)
-            elif command == PHOTO_UPLOAD:
-                sock.sendall(CONTROL.pack(command, len(value)) + value)
-            else:
-                sock.sendall(CONTROL.pack(command, value))
+            self.send_command(sock, executable, command, value)
+
+    def send_command(self, sock, executable, command, value):
+        if command == PHONE_SLEEP:
+            self.sleep_phone(executable)
+        elif command == PHOTO_UPLOAD:
+            sock.sendall(CONTROL.pack(command, len(value)) + value)
+        elif command == MOTION_UPLOAD:
+            self.send_motion(sock, value)
+        else:
+            sock.sendall(CONTROL.pack(command, value))
+
+    def send_motion(self, sock, path):
+        try:
+            source = path.open("rb")
+        except OSError:
+            self.state_changed("notice", "Could not open that GIF or MP4.")
+            return
+        with source:
+            size = os.fstat(source.fileno()).st_size
+            if not 0 < size <= MAX_MOTION_BYTES:
+                self.state_changed("notice", "Choose a GIF or MP4 up to 128 MiB.")
+                return
+            self.state_changed("notice", "Sending background to the phone…")
+            sock.sendall(CONTROL.pack(MOTION_UPLOAD, size))
+            while size:
+                chunk = source.read(min(size, 256 * 1024))
+                if not chunk:
+                    raise CameraError("The background file changed during transfer.")
+                sock.sendall(chunk)
+                size -= len(chunk)
 
     def receive(self, data, executable):
         if len(data) != CONTROL.size:
@@ -361,7 +389,7 @@ class PhoneControls:
         elif command == EXPOSURE and value <= 100:
             self.state_changed("exposure", value)
         elif command == PHOTO_ERROR:
-            self.state_changed("notice", "Could not use that background photo on the phone.")
+            self.state_changed("notice", "Could not use that background on the phone.")
 
 
 def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None,
@@ -386,7 +414,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 14:
+            if not version or int(version[1]) < 15:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
@@ -414,21 +442,53 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError(response)
             sock, clock_offset, rtt = connect(port, token, stopped, profile)
             controls = controls or PhoneControls(lambda *_: None)
+            finished = threading.Event()
+            send_errors = []
 
             def packets():
                 while not stopped.is_set():
-                    controls.send_pending(sock, executable)
                     data, pts, encoded_ns = receive_packet(sock, stopped)
                     if pts != CONTROL_PTS:
                         return data, pts, encoded_ns
                     controls.receive(data, executable)
                 raise Stopped()
 
+            def send_controls():
+                try:
+                    while not (finished.is_set() or stopped.is_set()):
+                        try:
+                            command, value = controls.pending.get(timeout=.1)
+                        except queue.Empty:
+                            continue
+                        controls.send_command(sock, executable, command, value)
+                        controls.send_pending(sock, executable)
+                except (OSError, CameraError) as error:
+                    if not (finished.is_set() or stopped.is_set()):
+                        send_errors.append(error)
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+
             with sock:
-                if direct_obs:
-                    send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display, profile)
-                else:
-                    receive_frames(packets, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds, display)
+                writer = threading.Thread(target=send_controls, name="phone-controls")
+                writer.start()
+                try:
+                    if direct_obs:
+                        send_to_obs(packets, stopped, notify, clock_offset, test_seconds, display, profile)
+                    else:
+                        receive_frames(packets, decoder, virtual, stopped, notify, clock_offset, rtt, test_seconds, display)
+                except (OSError, CameraError):
+                    if send_errors:
+                        raise send_errors[0]
+                    raise
+                finally:
+                    finished.set()
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    writer.join()
         finally:
             if launched:
                 adb(executable, "shell", "am", "force-stop", PACKAGE, timeout=4, required=False)

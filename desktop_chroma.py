@@ -1,13 +1,20 @@
 import tkinter as tk
 from tkinter import colorchooser, filedialog, ttk
+from pathlib import Path
 
 import av
 
-from settings import BACKGROUND, CHROMA_ENABLED, CLEANUP, FEATHER, INTENSITY, KEY_COLOR, MAX_PHOTO_BYTES, PHOTO_FLAG
+from settings import (BACKGROUND, CHROMA_ENABLED, CLEANUP, FEATHER, INTENSITY, KEY_COLOR,
+                      MAX_PHOTO_BYTES, MOTION_FLAG, PHOTO_FLAG)
 
 
 KEYS = {"Green": 0x00ff00, "Blue": 0x0066ff}
 BACKGROUNDS = {"Charcoal": 0x192431, "Black": 0x000000, "White": 0xf5f5f2, "Solid green": 0x00ff00}
+SAVED_MEDIA = {"Saved photo": PHOTO_FLAG, "Saved loop": MOTION_FLAG}
+
+
+def is_motion(path):
+    return Path(path).suffix.lower() in (".gif", ".mp4")
 
 
 def prepare_photo(path):
@@ -51,10 +58,10 @@ class ChromaDialog:
         self.background = tk.StringVar()
         ttk.Label(body, text="Background").grid(row=2, column=0, sticky="w")
         background_picker = ttk.Combobox(body, textvariable=self.background, state="readonly",
-                                         values=(*BACKGROUNDS, "Saved photo"), width=18)
+                                         values=(*BACKGROUNDS, *SAVED_MEDIA), width=18)
         background_picker.grid(row=2, column=1, sticky="ew", pady=4)
         background_picker.bind("<<ComboboxSelected>>", self.pick_background)
-        self.photo = ttk.Button(body, text="Choose photo…", command=self.pick_photo)
+        self.photo = ttk.Button(body, text="Choose media…", command=self.pick_media)
         self.photo.grid(row=2, column=2, padx=(8, 0))
         self.sliders = {}
         for row, (command, title) in enumerate(((INTENSITY, "Intensity"), (CLEANUP, "Clean up edge"),
@@ -76,9 +83,9 @@ class ChromaDialog:
         self.enabled.set(bool(options.enabled))
         self.key.set(next((name for name, color in KEYS.items() if color == options.key_color),
                           f"#{options.key_color:06X}"))
-        self.background.set("Saved photo" if options.background & PHOTO_FLAG else
-                            next((name for name, color in BACKGROUNDS.items() if color == options.background),
-                                 "Charcoal"))
+        choice = next((name for name, flag in SAVED_MEDIA.items() if options.background & flag), None)
+        self.background.set(choice or next((name for name, color in BACKGROUNDS.items()
+                                            if color == options.background), "Charcoal"))
         for command, amount in ((INTENSITY, options.intensity), (CLEANUP, options.cleanup), (FEATHER, options.feather)):
             if command not in self.dragging:
                 value, label = self.sliders[command]
@@ -99,12 +106,15 @@ class ChromaDialog:
 
     def pick_background(self, _event):
         chosen = self.background.get()
-        value = self.options.background | PHOTO_FLAG if chosen == "Saved photo" else BACKGROUNDS[chosen]
+        value = ((self.options.background & 0xffffff) | SAVED_MEDIA[chosen]
+                 if chosen in SAVED_MEDIA else BACKGROUNDS[chosen])
         self.changed(BACKGROUND, value)
 
-    def pick_photo(self):
-        path = filedialog.askopenfilename(parent=self.window, title="Choose background photo",
-                                          filetypes=[("Images", "*.jpg *.jpeg *.png *.webp *.bmp"), ("All files", "*")])
+    def pick_media(self):
+        path = filedialog.askopenfilename(parent=self.window, title="Choose background media",
+                                          filetypes=[("MP4 videos", "*.mp4"), ("GIF images", "*.gif"),
+                                                     ("Photos", "*.jpg *.jpeg *.png *.webp *.bmp"),
+                                                     ("All files", "*")])
         if path:
             self.upload(path)
 

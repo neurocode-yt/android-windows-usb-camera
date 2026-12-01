@@ -6,7 +6,7 @@ from dataclasses import replace
 import av
 
 from cuda_copy import CudaError
-from desktop_chroma import ChromaDialog, prepare_photo
+from desktop_chroma import ChromaDialog, is_motion, prepare_photo
 from desktop_crop import PreviewCanvas
 from desktop_preview import DesktopPreview
 from framing import Framing
@@ -272,8 +272,12 @@ def run_window():
             chroma_dialog.load(chroma, live and selected_profile().chroma)
         save_soon()
 
-    def choose_photo(path):
+    def choose_media(path):
         selected_controls = controls
+        if is_motion(path):
+            if live and selected_controls is not None:
+                selected_controls.motion(path)
+            return
 
         def prepare():
             try:
@@ -286,7 +290,7 @@ def run_window():
     def show_chroma():
         nonlocal chroma_dialog
         if chroma_dialog is None or not chroma_dialog.window.winfo_exists():
-            chroma_dialog = ChromaDialog(window, chroma, change_chroma, choose_photo, live and selected_profile().chroma)
+            chroma_dialog = ChromaDialog(window, chroma, change_chroma, choose_media, live and selected_profile().chroma)
         else:
             chroma_dialog.window.lift()
 

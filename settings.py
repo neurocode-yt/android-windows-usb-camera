@@ -13,13 +13,16 @@ PHONE_PREVIEW_SETTING = 13
 LOOK = 14
 EXPOSURE = 15
 PHOTO_ERROR = 16
+MOTION_UPLOAD = 17
 PHOTO_FLAG = 1 << 24
+MOTION_FLAG = 1 << 25
 MAX_PHOTO_BYTES = 12 * 1024 * 1024
+MAX_MOTION_BYTES = 128 * 1024 * 1024
 LOOK_NAMES = ("Original", "Vivid", "Soft", "Warm", "Cool")
 CHROMA_FIELDS = {
     CHROMA_ENABLED: ("enabled", 1), KEY_COLOR: ("key_color", 0xffffff),
     INTENSITY: ("intensity", 100), CLEANUP: ("cleanup", 100), FEATHER: ("feather", 100),
-    BACKGROUND: ("background", 2 * PHOTO_FLAG - 1),
+    BACKGROUND: ("background", 2 * MOTION_FLAG - 1),
 }
 
 
@@ -35,6 +38,8 @@ class ChromaOptions:
     def with_value(self, command, value):
         name, maximum = CHROMA_FIELDS[command]
         if type(value) is int and 0 <= value <= maximum:
+            if command == BACKGROUND and value & (PHOTO_FLAG | MOTION_FLAG) == (PHOTO_FLAG | MOTION_FLAG):
+                return self
             return replace(self, **{name: value})
         return self
 

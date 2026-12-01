@@ -24,6 +24,7 @@ final class ChromaPanel extends LinearLayout {
     private static final int BLACK = 0xff000000;
     private final BiConsumer<Integer, Integer> changed;
     private final Runnable choosePhoto;
+    private final Runnable chooseMotion;
     private final CheckBox enabled;
     private final LinearLayout options;
     private final Button key;
@@ -34,12 +35,14 @@ final class ChromaPanel extends LinearLayout {
     private int keyColor;
     private int backgroundColor;
     private Bitmap image;
+    private boolean motion;
     private boolean loading;
 
-    ChromaPanel(Context context, BiConsumer<Integer, Integer> changed, Runnable choosePhoto) {
+    ChromaPanel(Context context, BiConsumer<Integer, Integer> changed, Runnable choosePhoto, Runnable chooseMotion) {
         super(context);
         this.changed = changed;
         this.choosePhoto = choosePhoto;
+        this.chooseMotion = chooseMotion;
         setOrientation(VERTICAL);
         int padding = dp(10);
         setPadding(padding, dp(4), padding, dp(8));
@@ -80,6 +83,7 @@ final class ChromaPanel extends LinearLayout {
         keyColor = value.keyColor();
         backgroundColor = value.backgroundColor();
         image = value.backgroundImage();
+        motion = value.backgroundMotion() != null;
         intensity.set(value.intensity());
         cleanup.set(value.cleanup());
         feather.set(value.feather());
@@ -94,7 +98,7 @@ final class ChromaPanel extends LinearLayout {
             default -> String.format(Locale.ROOT, "#%06X", keyColor & 0xffffff);
         };
         key.setText("Key · " + name);
-        String backdrop = image != null ? "Photo" : switch (backgroundColor) {
+        String backdrop = motion ? "Loop" : image != null ? "Photo" : switch (backgroundColor) {
             case WHITE -> "White";
             case BLACK -> "Black";
             case ChromaSettings.SOLID_GREEN_BACKGROUND -> "Solid green";
@@ -142,9 +146,18 @@ final class ChromaPanel extends LinearLayout {
 
     private void selectBackground() {
         new AlertDialog.Builder(getContext()).setTitle("Replacement background")
-                .setItems(new String[]{"Charcoal", "Black", "White", "Solid green", "Choose photo"}, (dialog, which) -> {
+                .setItems(new String[]{"Charcoal", "Black", "White", "Solid green", "Choose photo",
+                        "Choose MP4 or GIF", "Saved loop"}, (dialog, which) -> {
                     if (which == 4) {
                         choosePhoto.run();
+                        return;
+                    }
+                    if (which == 5) {
+                        chooseMotion.run();
+                        return;
+                    }
+                    if (which == 6) {
+                        changed.accept(ChromaSettings.BACKGROUND, (backgroundColor & 0xffffff) | ChromaSettings.MOTION);
                         return;
                     }
                     backgroundColor = switch (which) {
@@ -154,6 +167,7 @@ final class ChromaPanel extends LinearLayout {
                         default -> ChromaSettings.DEFAULT_BACKGROUND;
                     };
                     image = null;
+                    motion = false;
                     refreshLabels();
                     changed.accept(ChromaSettings.BACKGROUND, backgroundColor & 0xffffff);
                 }).show();

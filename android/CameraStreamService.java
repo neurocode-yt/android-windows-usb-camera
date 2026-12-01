@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
+import android.net.Uri;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -42,8 +43,11 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
@@ -64,6 +68,7 @@ public final class CameraStreamService extends Service {
     private static final int MIRROR = 4;
     private static final int VIVID = 5;
     private static final int PHOTO_UPLOAD = 12, PREVIEW_SETTING = 13, LOOK = 14, EXPOSURE = 15, PHOTO_ERROR = 16;
+    private static final int MOTION_UPLOAD = 17;
     private static final int MAX_PHOTO_BYTES = 12 * 1024 * 1024;
     private static final long CONTROL = -1L;
 
@@ -80,7 +85,9 @@ public final class CameraStreamService extends Service {
     private String initialChroma;
     private Bitmap savedPhoto;
     private AtomicFile photoFile;
-    private int photoRequest;
+    private File motionFile;
+    private BackgroundMedia savedMotion;
+    private volatile int backgroundRequest;
     private volatile boolean phonePreview = true;
     private volatile VideoEffects effects = VideoEffects.OFF;
     private PhonePreview preview;
@@ -146,6 +153,7 @@ public final class CameraStreamService extends Service {
         initialChroma = intent.getStringExtra("chroma");
         phonePreview = intent.getBooleanExtra("phone_preview", true);
         photoFile = new AtomicFile(new File(getFilesDir(), "settings-background.png"));
+        motionFile = new File(getFilesDir(), "settings-background-loop");
         shape = canFrame() ? Framing.Shape.fromWire(intent.getStringExtra("shape")) : Framing.Shape.LANDSCAPE;
         width = shape.width(profile);
         height = shape.height(profile);
@@ -211,6 +219,15 @@ public final class CameraStreamService extends Service {
         handler.post(() -> queuePhoto(() -> value));
     }
 
+    void setBackgroundMotion(Uri uri) {
+        handler.post(() -> queueMotion(() -> {
+            try (InputStream input = getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new IOException("Could not open background");
+                return stageMotion(input, -1);
+            }
+        }));
+    }
+
     private void updateUi(String text, boolean streaming) {
         message = text;
         live = streaming;
@@ -261,7 +278,14 @@ public final class CameraStreamService extends Service {
                         Log.w(TAG, "Saved background could not be loaded", error);
                     }
                 }
-                chroma = ChromaSettings.fromWire(initialChroma, savedPhoto);
+                if (motionFile.isFile()) {
+                    try {
+                        savedMotion = BackgroundMedia.inspect(motionFile);
+                    } catch (IOException | RuntimeException error) {
+                        Log.w(TAG, "Saved loop could not be loaded", error);
+                    }
+                }
+                chroma = ChromaSettings.fromWire(initialChroma, savedPhoto, savedMotion);
             }
             CameraManager manager = getSystemService(CameraManager.class);
             String selectedId = null;
@@ -361,6 +385,17 @@ public final class CameraStreamService extends Service {
                     byte[] image = new byte[value];
                     input.readFully(image);
                     handler.post(() -> queuePhoto(() -> BackgroundPhoto.decode(ImageDecoder.createSource(ByteBuffer.wrap(image)))));
+                } else if (command == MOTION_UPLOAD) {
+                    if (value < 1 || value > BackgroundMedia.MAX_BYTES) throw new IOException("Invalid background size");
+                    int before = backgroundRequest;
+                    File staged = stageMotion(input, value);
+                    if (!handler.post(() -> {
+                        if (closed.get() || !profile.chroma || before != backgroundRequest) {
+                            staged.delete();
+                        } else {
+                            queueMotion(() -> staged);
+                        }
+                    })) staged.delete();
                 }
             }
         } catch (IOException error) {
@@ -470,6 +505,12 @@ public final class CameraStreamService extends Service {
                 }
             }));
             renderer.update(effects);
+            renderer.onBackgroundError(media -> handler.post(() -> {
+                if (chroma.backgroundMotion() == media && !closed.get()) {
+                    applyChromaValue(ChromaSettings.BACKGROUND, chroma.backgroundColor() & 0xffffff);
+                    backgroundError();
+                }
+            }));
         }
     }
 
@@ -577,10 +618,11 @@ public final class CameraStreamService extends Service {
     private void applyChromaValue(int command, int value) {
         if (closed.get() || !profile.chroma || !ChromaSettings.valid(command, value)) return;
         if (command == ChromaSettings.BACKGROUND) {
-            photoRequest++;
-            if ((value & ChromaSettings.PHOTO) != 0 && savedPhoto == null) control(PHOTO_ERROR, 0);
+            backgroundRequest++;
+            if (((value & ChromaSettings.PHOTO) != 0 && savedPhoto == null)
+                    || ((value & ChromaSettings.MOTION) != 0 && savedMotion == null)) control(PHOTO_ERROR, 0);
         }
-        chroma = chroma.withValue(command, value, savedPhoto);
+        chroma = chroma.withValue(command, value, savedPhoto, savedMotion);
         if (renderer != null) renderer.update(chroma);
         updateUi(message, live);
         control(command, chroma.value(command));
@@ -588,7 +630,7 @@ public final class CameraStreamService extends Service {
 
     private void queuePhoto(Callable<Bitmap> load) {
         if (closed.get() || !profile.chroma) return;
-        int request = ++photoRequest;
+        int request = ++backgroundRequest;
         photoWorker.execute(() -> {
             FileOutputStream stream = null;
             try {
@@ -598,20 +640,72 @@ public final class CameraStreamService extends Service {
                 photoFile.finishWrite(stream);
                 handler.post(() -> {
                     savedPhoto = photo;
-                    if (request == photoRequest) {
-                        applyChromaValue(ChromaSettings.BACKGROUND, chroma.value(ChromaSettings.BACKGROUND) | ChromaSettings.PHOTO);
+                    if (request == backgroundRequest) {
+                        applyChromaValue(ChromaSettings.BACKGROUND, (chroma.backgroundColor() & 0xffffff) | ChromaSettings.PHOTO);
                     }
                 });
             } catch (Exception error) {
                 if (stream != null) photoFile.failWrite(stream);
                 handler.post(() -> {
-                    if (request == photoRequest) {
+                    if (request == backgroundRequest) {
                         updateUi("Could not use that background photo", live);
                         control(PHOTO_ERROR, 0);
                     }
                 });
             }
         });
+    }
+
+    private File stageMotion(InputStream input, int length) throws IOException {
+        File staged = File.createTempFile("reno-loop-", ".tmp", getFilesDir());
+        boolean complete = false;
+        try {
+            BackgroundMedia.copy(input, staged, length);
+            complete = true;
+            return staged;
+        } finally {
+            if (!complete) staged.delete();
+        }
+    }
+
+    private void queueMotion(Callable<File> load) {
+        if (closed.get() || !profile.chroma) return;
+        int request = ++backgroundRequest;
+        photoWorker.execute(() -> {
+            File staged = null;
+            try {
+                staged = load.call();
+                BackgroundMedia media = BackgroundMedia.inspect(staged);
+                if (handler.post(() -> saveMotion(request, media))) staged = null;
+            } catch (Exception error) {
+                Log.w(TAG, "Could not open background loop", error);
+                handler.post(() -> {
+                    if (!closed.get() && request == backgroundRequest) backgroundError();
+                });
+            } finally {
+                if (staged != null) staged.delete();
+            }
+        });
+    }
+
+    private void saveMotion(int request, BackgroundMedia media) {
+        try {
+            if (closed.get() || request != backgroundRequest) return;
+            Files.move(media.file().toPath(), motionFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+            savedMotion = new BackgroundMedia(motionFile, media.gif(), media.width(), media.height());
+            applyChromaValue(ChromaSettings.BACKGROUND, (chroma.backgroundColor() & 0xffffff) | ChromaSettings.MOTION);
+        } catch (IOException error) {
+            Log.w(TAG, "Could not save background loop", error);
+            backgroundError();
+        } finally {
+            media.file().delete();
+        }
+    }
+
+    private void backgroundError() {
+        updateUi("Could not use that GIF or MP4", live);
+        control(PHOTO_ERROR, 0);
     }
 
     private void control(int command, int value) {

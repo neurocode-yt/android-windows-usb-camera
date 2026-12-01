@@ -17,6 +17,7 @@ import android.os.HandlerThread;
 import android.util.Log;
 import android.view.Surface;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -43,6 +44,7 @@ final class ChromaRenderer implements AutoCloseable {
             varying vec2 uv;
             uniform samplerExternalOES cameraImage;
             uniform sampler2D backgroundImage;
+            uniform samplerExternalOES motionImage;
             uniform mat4 cameraMatrix;
             uniform vec4 outputRect;
             uniform vec4 sourceRect;
@@ -51,7 +53,10 @@ final class ChromaRenderer implements AutoCloseable {
             uniform vec3 keyColor;
             uniform vec3 backgroundColor;
             uniform vec2 backgroundScale;
+            uniform vec2 motionScale;
+            uniform mat4 motionMatrix;
             uniform float hasBackgroundImage;
+            uniform float hasMotion;
             uniform vec4 controls;
             uniform vec4 effects;
 
@@ -126,7 +131,11 @@ final class ChromaRenderer implements AutoCloseable {
                     alpha = clamp(alpha + (average - center) * controls.w * 0.6, 0.0, 1.0);
                 }
                 vec3 backdrop = backgroundColor;
-                if (hasBackgroundImage > 0.5) {
+                if (hasMotion > 0.5) {
+                    vec2 point = vec2(0.5) + (uv - vec2(0.5)) * motionScale;
+                    vec4 frame = texture2D(motionImage, (motionMatrix * vec4(point, 0.0, 1.0)).xy);
+                    backdrop = frame.rgb + (1.0 - frame.a) * backdrop;
+                } else if (hasBackgroundImage > 0.5) {
                     vec2 photoUv = vec2(0.5) + (vec2(uv.x, 1.0 - uv.y) - vec2(0.5)) * backgroundScale;
                     vec4 photo = texture2D(backgroundImage, photoUv);
                     backdrop = photo.rgb + (1.0 - photo.a) * backdrop;
@@ -166,6 +175,10 @@ final class ChromaRenderer implements AutoCloseable {
     private int backgroundLocation;
     private int backgroundScaleLocation;
     private int hasImageLocation;
+    private int motionSamplerLocation;
+    private int hasMotionLocation;
+    private int motionScaleLocation;
+    private int motionMatrixLocation;
     private int controlsLocation;
     private int effectsLocation;
     private ChromaSettings applied;
@@ -174,6 +187,10 @@ final class ChromaRenderer implements AutoCloseable {
     private Bitmap uploadedImage;
     private int producerTurns = -1;
     private IntConsumer orientationChanged;
+    private Consumer<BackgroundMedia> backgroundFailed = media -> { };
+    private BackgroundMedia activeMedia;
+    private BackgroundLoop backgroundLoop;
+    private final int[] motionTexture = new int[1];
 
     ChromaRenderer(Surface output, int width, int height, int sourceWidth, int sourceHeight, Framing.Shape shape,
                    ChromaSettings settings, Framing framing, Consumer<String> failed) {
@@ -211,6 +228,7 @@ final class ChromaRenderer implements AutoCloseable {
     void update(VideoEffects value) { effects = value; }
 
     void onCameraOrientation(IntConsumer callback) { orientationChanged = callback; }
+    void onBackgroundError(Consumer<BackgroundMedia> callback) { backgroundFailed = callback; }
 
     private void setup() {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
@@ -243,11 +261,16 @@ final class ChromaRenderer implements AutoCloseable {
         backgroundLocation = uniform("backgroundColor");
         backgroundScaleLocation = uniform("backgroundScale");
         hasImageLocation = uniform("hasBackgroundImage");
+        motionSamplerLocation = uniform("motionImage");
+        hasMotionLocation = uniform("hasMotion");
+        motionScaleLocation = uniform("motionScale");
+        motionMatrixLocation = uniform("motionMatrix");
         controlsLocation = uniform("controls");
         effectsLocation = uniform("effects");
         GLES20.glUniform2f(uniform("pixel"), 1f / width, 1f / height);
         GLES20.glUniform1i(uniform("cameraImage"), 0);
         GLES20.glUniform1i(uniform("backgroundImage"), 1);
+        GLES20.glUniform1i(motionSamplerLocation, 0);
         GLES20.glGenTextures(2, textures, 0);
         bindTexture(0, EXTERNAL, textures[0]);
         cameraTexture = new SurfaceTexture(textures[0]);
@@ -292,6 +315,7 @@ final class ChromaRenderer implements AutoCloseable {
                 apply(value);
                 applied = value;
             }
+            sampleMotion();
             VideoEffects current = effects;
             if (current != appliedEffects) {
                 GLES20.glUniform4f(effectsLocation, current.mirrored() ? 1 : 0, current.vivid() / 100f,
@@ -355,6 +379,8 @@ final class ChromaRenderer implements AutoCloseable {
     private void apply(ChromaSettings value) {
         color(keyLocation, value.keyColor());
         color(backgroundLocation, value.backgroundColor());
+        BackgroundMedia media = value.enabled() ? value.backgroundMotion() : null;
+        if (media != activeMedia) openMotion(media);
         GLES20.glUniform4f(controlsLocation, value.enabled() ? 1 : 0, value.intensity() / 100f,
                 value.cleanup() / 100f, value.feather() / 100f);
         Bitmap photo = value.backgroundImage();
@@ -368,6 +394,57 @@ final class ChromaRenderer implements AutoCloseable {
             GLES20.glUniform2f(backgroundScaleLocation, Math.min(1, 1 / relativeAspect), Math.min(1, relativeAspect));
         }
         uploadedImage = photo;
+    }
+
+    private void openMotion(BackgroundMedia media) {
+        releaseMotion();
+        activeMedia = media;
+        if (media == null) return;
+        try {
+            GLES20.glGenTextures(1, motionTexture, 0);
+            bindTexture(2, EXTERNAL, motionTexture[0]);
+            backgroundLoop = new BackgroundLoop(motionTexture[0], handler, () -> motionError(media));
+            backgroundLoop.start(media);
+            float relativeAspect = (media.width() / (float) media.height()) / (width / (float) height);
+            GLES20.glUniform2f(motionScaleLocation, Math.min(1, 1 / relativeAspect), Math.min(1, relativeAspect));
+            GLES20.glUniform1i(motionSamplerLocation, 2);
+        } catch (IOException | RuntimeException error) {
+            motionError(media);
+        }
+    }
+
+    private void sampleMotion() {
+        if (backgroundLoop == null) return;
+        try {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            if (backgroundLoop.sample()) {
+                GLES20.glUniform1f(hasMotionLocation, 1);
+                GLES20.glUniformMatrix4fv(motionMatrixLocation, 1, false, backgroundLoop.transform(), 0);
+            }
+        } catch (RuntimeException error) {
+            motionError(activeMedia);
+        }
+    }
+
+    private void motionError(BackgroundMedia media) {
+        if (activeMedia != media) return;
+        releaseMotion();
+        backgroundFailed.accept(media);
+    }
+
+    private void releaseMotion() {
+        if (backgroundLoop != null) {
+            backgroundLoop.close();
+            backgroundLoop = null;
+        }
+        if (motionTexture[0] != 0) {
+            GLES20.glDeleteTextures(1, motionTexture, 0);
+            motionTexture[0] = 0;
+        }
+        if (program != 0) {
+            GLES20.glUniform1i(motionSamplerLocation, 0);
+            GLES20.glUniform1f(hasMotionLocation, 0);
+        }
     }
 
     private int uniform(String name) { return GLES20.glGetUniformLocation(program, name); }
@@ -427,6 +504,7 @@ final class ChromaRenderer implements AutoCloseable {
     }
 
     private void release() {
+        releaseMotion();
         if (cameraSurface != null) cameraSurface.release();
         if (cameraTexture != null) cameraTexture.release();
         if (surface != EGL14.EGL_NO_SURFACE && context != EGL14.EGL_NO_CONTEXT) {

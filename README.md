@@ -13,7 +13,7 @@ Use the OPPO Reno14 5G front or rear camera as a Windows webcam over USB. Choose
 ## Green screen
 
 1. The Windows app opens with **Green screen · 1080p30** selected. Choose **Windows webcam** or **Direct OBS feed** as the output and click **Start camera**.
-2. In **Green screen settings** on Windows or the Green screen panel on Android, pick a green, blue, or custom key color and a solid color or photo as the replacement background. Start the feed before choosing a new photo on Windows.
+2. In **Green screen settings** on Windows or the Green screen panel on Android, pick a green, blue, or custom key color and choose a solid color, photo, GIF, or MP4 as the replacement background. Start the feed before choosing new media from Windows. GIFs and MP4s up to 128 MiB loop on the phone, and MP4 audio stays muted.
 3. Drag **Intensity** to change the range of colors removed. At zero the original picture is visible. **Clean up edge** trims the remaining fringe inward, and **Feather edge** softens the transition around the subject.
 
 The Android and Windows previews show the composited picture. To use Reno’s edge adjustments and remove the replacement background in OBS, select **Background → Solid green** on Android. Add **Filters → Chroma Key** to the Reno camera source in OBS and set **Key Color Type** to **Green**. To do the entire key in OBS, use Reno’s Camera mode with OBS’s Chroma Key filter.
@@ -22,7 +22,7 @@ The Android and Windows previews show the composited picture. To use Reno’s ed
 
 - Set **Lens** to **Front** or **Rear** in the Windows app before starting the feed. Stop the feed to switch lenses.
 - In either 1080p30 mode, **Mirror video** flips the camera image left to right. Choose **Original**, **Vivid**, **Soft**, **Warm**, or **Cool** on either device. **Strength** adjusts the selected look, and **Exposure** brightens or darkens the camera independently. These controls apply live to both outputs. The replacement background keeps its own colors.
-- Reno saves the last capture mode, lens, previews, crop, framing, filters and green screen settings when you make changes or close the Windows app. A selected replacement photo is stored on the connected phone and restored when the same phone reconnects.
+- Reno saves the last capture mode, lens, previews, crop, framing, filters and green screen settings when you make changes or close the Windows app. A selected photo or loop is stored on the connected phone and restored when the same phone reconnects.
 
 - Set **Frame** on Windows before starting. Choose **Landscape 16:9** for 1920 × 1080, **Portrait 9:16** for 1080 × 1920, or **Square 1:1** for 1080 × 1080 in either 1080p30 mode. Selecting Portrait or Square from the 4K60 mode selects Camera · 1080p30 so the phone can process the framing.
 - **Auto upright** follows the phone’s physical orientation in either 1080p30 mode. Choose **Portrait 9:16** for a vertical output. In Auto upright, Portrait fills the frame with a centered crop when the upright source is wider than the output. **Rotate left** and **Rotate right** turn the image manually in 90° steps. Use **Auto upright** to resume automatic rotation. Manual rotation keeps the frame size and may reveal black margins.
