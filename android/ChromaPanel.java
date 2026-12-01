@@ -106,8 +106,12 @@ final class ChromaPanel extends LinearLayout {
             default -> String.format(Locale.ROOT, "#%06X", keyColor & 0xffffff);
         };
         key.setText("Key · " + name);
-        String backdrop = image != null ? "Photo" : backgroundColor == WHITE ? "White"
-                : backgroundColor == BLACK ? "Black" : "Charcoal";
+        String backdrop = image != null ? "Photo" : switch (backgroundColor) {
+            case WHITE -> "White";
+            case BLACK -> "Black";
+            case ChromaSettings.SOLID_GREEN_BACKGROUND -> "Solid green";
+            default -> "Charcoal";
+        };
         background.setText("Background · " + backdrop);
     }
 
@@ -150,14 +154,15 @@ final class ChromaPanel extends LinearLayout {
 
     private void selectBackground() {
         new AlertDialog.Builder(getContext()).setTitle("Replacement background")
-                .setItems(new String[]{"Charcoal", "Black", "White", "Choose photo"}, (dialog, which) -> {
-                    if (which == 3) {
+                .setItems(new String[]{"Charcoal", "Black", "White", "Solid green", "Choose photo"}, (dialog, which) -> {
+                    if (which == 4) {
                         choosePhoto.run();
                         return;
                     }
                     backgroundColor = switch (which) {
                         case 1 -> BLACK;
                         case 2 -> WHITE;
+                        case 3 -> ChromaSettings.SOLID_GREEN_BACKGROUND;
                         default -> ChromaSettings.DEFAULT_BACKGROUND;
                     };
                     image = null;

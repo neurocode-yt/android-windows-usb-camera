@@ -127,6 +127,12 @@ public final class ChromaGpuSmoke extends Instrumentation {
             if (distance(gentle[1], BACKDROP) <= 16) throw new AssertionError("Intensity did not expand the key range");
             near("foreground stays red", strong[3], Color.RED);
 
+            ChromaSettings solidGreen = new ChromaSettings(true, ChromaSettings.GREEN, 56, 0, 0,
+                    ChromaSettings.SOLID_GREEN_BACKGROUND, null);
+            int[] greenBackdrop = draw(camera, renderer, solidGreen);
+            near("uneven green becomes a uniform solid green", greenBackdrop[1], Color.GREEN);
+            near("solid green keeps the subject", greenBackdrop[3], Color.RED);
+
             int[] cleaned = draw(camera, renderer, options(56, 100, 0, null));
             near("cleanup contracts the edge", cleaned[2], BACKDROP);
             near("cleanup preserves foreground interior", cleaned[3], Color.RED);

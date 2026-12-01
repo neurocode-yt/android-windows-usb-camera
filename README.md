@@ -16,7 +16,7 @@ Use the OPPO Reno14 5G front or rear camera as a Windows webcam over USB. Choose
 2. On Android, pick a green, blue, or custom key color and a solid color or photo as the replacement background.
 3. Drag **Intensity** to change the range of colors removed. At zero the original picture is visible. **Clean up edge** trims the remaining fringe inward, and **Feather edge** softens the transition around the subject.
 
-The Android and Windows previews show the composited picture. The phone fills the keyed area before sending the video, so other desktop apps receive the same background. For an OBS scene that needs the subject as a transparent layer, use the Camera mode and apply OBS's Chroma Key filter to that source.
+The Android and Windows previews show the composited picture. To use Reno’s edge adjustments and remove the replacement background in OBS, select **Background → Solid green** on Android. Add **Filters → Chroma Key** to the Reno camera source in OBS and set **Key Color Type** to **Green**. To do the entire key in OBS, use Reno’s Camera mode with OBS’s Chroma Key filter.
 
 ## Preview, crop, and screens
 
