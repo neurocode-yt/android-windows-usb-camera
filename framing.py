@@ -29,8 +29,9 @@ class Framing:
         object.__setattr__(self, "x", max(half_width, min(1 - half_width, self.x)))
         object.__setattr__(self, "y", max(half_height, min(1 - half_height, self.y)))
 
-    def rotate(self, direction):
-        x, y = (1 - self.y, self.x) if direction == 1 else (self.y, 1 - self.x)
+    def rotate(self, direction, mirrored=False):
+        clockwise = (direction == 1) != mirrored
+        x, y = (1 - self.y, self.x) if clockwise else (self.y, 1 - self.x)
         return replace(self, quarter_turns=self.quarter_turns + direction, x=x, y=y)
 
     def pack(self):

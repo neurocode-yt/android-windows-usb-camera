@@ -53,6 +53,8 @@ public final class CameraStreamService extends Service {
     private static final int FRAMING = 1;
     private static final int PHONE_SLEEP = 2;
     private static final int PHONE_PREVIEW = 3;
+    private static final int MIRROR = 4;
+    private static final int VIVID = 5;
     private static final long CONTROL = -1L;
 
     private final HandlerThread worker = new HandlerThread("reno-camera");
@@ -64,6 +66,7 @@ public final class CameraStreamService extends Service {
     private int width;
     private int height;
     private volatile ChromaSettings chroma = ChromaSettings.DEFAULT;
+    private volatile VideoEffects effects = VideoEffects.OFF;
     private PhonePreview preview;
     private volatile ChromaRenderer renderer;
     private Handler handler;
@@ -71,7 +74,8 @@ public final class CameraStreamService extends Service {
     private volatile LocalSocket connection;
     private CameraDevice camera;
     private boolean supportsUnrotatedCapture;
-    private int sensorAngle = 270;
+    private boolean rearCamera;
+    private int naturalSensorAngle;
     private int producerAngle = -1;
     private int deviceAngle;
     private OrientationEventListener orientationListener;
@@ -122,11 +126,15 @@ public final class CameraStreamService extends Service {
         }
         started = true;
         profile = CaptureProfile.fromWire(intent.getStringExtra("profile"));
+        rearCamera = "rear".equals(intent.getStringExtra("lens"));
         shape = canFrame() ? Framing.Shape.fromWire(intent.getStringExtra("shape")) : Framing.Shape.LANDSCAPE;
         width = shape.width(profile);
         height = shape.height(profile);
         framing = canFrame() ? Framing.unpack(intent.getIntExtra("framing", Framing.DEFAULT.pack())).edit(false)
                 : Framing.DEFAULT;
+        if (canFrame()) {
+            effects = new VideoEffects(intent.getBooleanExtra("mirror", false), intent.getIntExtra("vivid", 0));
+        }
         preview = new PhonePreview(width, height, this::onPreviewRendered);
         try {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
@@ -148,7 +156,7 @@ public final class CameraStreamService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CameraStreamService.class)
                 .setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL).setContentTitle("Reno USB Camera")
-                .setContentText("Front camera is connected to your PC over USB")
+                .setContentText(cameraName() + " is connected to your PC over USB")
                 .setSmallIcon(android.R.drawable.ic_menu_camera).setOngoing(true).setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "Stop camera", stop).build()).build();
     }
@@ -163,6 +171,11 @@ public final class CameraStreamService extends Service {
     boolean isSquare() { return shape == Framing.Shape.SQUARE; }
     int videoWidth() { return width; }
     int videoHeight() { return height; }
+    String cameraName() { return rearCamera ? "Rear camera" : "Front camera"; }
+    VideoEffects effects() { return effects; }
+
+    void setMirror(boolean value) { handler.post(() -> applyMirror(value)); }
+    void setVivid(int value) { handler.post(() -> applyVivid(value)); }
 
     ChromaSettings chromaSettings() { return chroma; }
 
@@ -215,15 +228,16 @@ public final class CameraStreamService extends Service {
     private void start(String token) {
         try {
             CameraManager manager = getSystemService(CameraManager.class);
-            String frontId = null;
+            String selectedId = null;
+            int facing = rearCamera ? CameraCharacteristics.LENS_FACING_BACK : CameraCharacteristics.LENS_FACING_FRONT;
             boolean realTime = false;
             for (String id : manager.getCameraIdList()) {
                 CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
-                if (Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT).equals(
+                if (Integer.valueOf(facing).equals(
                         characteristics.get(CameraCharacteristics.LENS_FACING))) {
-                    frontId = id;
+                    selectedId = id;
                     Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-                    if (orientation != null) sensorAngle = orientation;
+                    naturalSensorAngle = orientation == null ? 90 : rearCamera ? orientation : -orientation;
                     realTime = Integer.valueOf(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME).equals(
                             characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
                     int[] rotateModes = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_ROTATE_AND_CROP_MODES);
@@ -232,7 +246,7 @@ public final class CameraStreamService extends Service {
                     break;
                 }
             }
-            if (frontId == null) throw new IOException("Front camera unavailable");
+            if (selectedId == null) throw new IOException(cameraName() + " unavailable");
             if (canFrame()) {
                 framing = upright(framing);
                 orientationListener = new OrientationEventListener(this) {
@@ -254,7 +268,7 @@ public final class CameraStreamService extends Service {
                 if (camera == null) close("Camera did not open");
             }, 10000);
             final boolean timestampIsRealTime = realTime;
-            final String cameraId = frontId;
+            final String cameraId = selectedId;
             new Thread(() -> accept(token, timestampIsRealTime, manager, cameraId), "reno-usb").start();
         } catch (Exception error) {
             close(error.toString());
@@ -294,6 +308,10 @@ public final class CameraStreamService extends Service {
                 int value = input.readInt();
                 if (command == FRAMING && ((value >>> 21) & 511) >= 77) {
                     handler.post(() -> applyFraming(Framing.unpack(value)));
+                } else if (command == MIRROR && (value == 0 || value == 1)) {
+                    setMirror(value == 1);
+                } else if (command == VIVID && value >= 0 && value <= 100) {
+                    setVivid(value);
                 }
             }
         } catch (IOException error) {
@@ -396,12 +414,13 @@ public final class CameraStreamService extends Service {
                     profile.chroma ? chroma : ChromaSettings.DEFAULT.disabled(), framing,
                     reason -> handler.post(() -> close(reason)));
             renderer.onCameraOrientation(turns -> handler.post(() -> {
-                int expectedTurns = Math.floorMod(-sensorAngle, 360) / 90;
+                int expectedTurns = Math.floorMod(naturalSensorAngle, 360) / 90;
                 if (turns != 0 && turns % 2 == expectedTurns % 2) {
                     producerAngle = turns * 90;
                     if (framing.automatic() && !framing.editing()) applyFraming(framing);
                 }
             }));
+            renderer.update(effects);
         }
     }
 
@@ -427,15 +446,17 @@ public final class CameraStreamService extends Service {
                     session = configured;
                     try {
                         session.setRepeatingRequest(request, null, handler);
-                        updateUi(profile.chroma ? "Green screen · 1080p30 is live" : "Front camera is live", true);
+                        updateUi(cameraName() + (profile.chroma ? " · Green screen is live" : " is live"), true);
                         control(FRAMING, framing.pack());
+                        control(MIRROR, effects.mirrored() ? 1 : 0);
+                        control(VIVID, effects.vivid());
                     } catch (Exception error) {
                         close(error.toString());
                     }
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession failed) {
                     failed.close();
-                    close("Front camera rejected the selected capture mode");
+                    close(cameraName() + " rejected the selected capture mode");
                 }
             });
             // On this Reno14, the fixed range must be handed to the HAL before stream setup.
@@ -455,9 +476,25 @@ public final class CameraStreamService extends Service {
     }
 
     private Framing upright(Framing value) {
-        int natural = producerAngle >= 0 ? producerAngle : -sensorAngle;
+        int natural = producerAngle >= 0 ? producerAngle : naturalSensorAngle;
         return value.automatic() && !value.editing()
-                ? value.atAngle(Math.floorMod(natural - deviceAngle, 360) / 90) : value;
+                ? value.atAngle(Math.floorMod(natural - deviceAngle, 360) / 90, effects.mirrored()) : value;
+    }
+
+    private void applyMirror(boolean value) {
+        if (closed.get() || !canFrame() || effects.mirrored() == value) return;
+        effects = new VideoEffects(value, effects.vivid());
+        if (renderer != null) renderer.update(effects);
+        applyFraming(framing.flipHorizontally());
+        control(MIRROR, value ? 1 : 0);
+    }
+
+    private void applyVivid(int value) {
+        if (closed.get() || !canFrame() || effects.vivid() == value) return;
+        effects = new VideoEffects(effects.mirrored(), value);
+        if (renderer != null) renderer.update(effects);
+        updateUi(message, live);
+        control(VIVID, effects.vivid());
     }
 
     private void control(int command, int value) {

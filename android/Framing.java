@@ -39,13 +39,18 @@ record Framing(int quarterTurns, boolean editing, float x, float y, float size, 
                 : new Framing(quarterTurns - 1, editing, y, 1 - x, size, cropped, automatic);
     }
 
+    Framing rotate(int direction, boolean mirrored) {
+        return mirrored ? flipHorizontally().rotate(direction).flipHorizontally() : rotate(direction);
+    }
+
     Framing edit(boolean value) { return new Framing(quarterTurns, value, x, y, size, cropped, automatic); }
     Framing crop(boolean value) { return new Framing(quarterTurns, editing, x, y, size, value, automatic); }
     Framing auto(boolean value) { return new Framing(quarterTurns, editing, x, y, size, cropped, value); }
+    Framing flipHorizontally() { return new Framing(quarterTurns, editing, 1 - x, y, size, cropped, automatic); }
 
-    Framing atAngle(int angle) {
+    Framing atAngle(int angle, boolean mirrored) {
         Framing turned = this;
-        while (turned.quarterTurns != angle) turned = turned.rotate(1);
+        while (turned.quarterTurns != angle) turned = turned.rotate(1, mirrored);
         return turned;
     }
 

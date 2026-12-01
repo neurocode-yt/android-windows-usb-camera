@@ -1,6 +1,6 @@
 # Reno USB Camera
 
-Use the OPPO Reno14 5G front camera as a Windows webcam over USB. Choose **Camera · 4K60** for the direct landscape feed, **Camera · 1080p30** for framing controls, or **Green screen · 1080p30** to also replace the background on the phone. All modes use hardware HEVC encoding. The Windows app displays the measured capture rate. It handles video only.
+Use the OPPO Reno14 5G front or rear camera as a Windows webcam over USB. Choose **Camera · 4K60** for the direct landscape feed, **Camera · 1080p30** for framing controls and effects, or **Green screen · 1080p30** to also replace the background on the phone. All modes use hardware HEVC encoding. The Windows app displays the measured capture rate. It handles video only.
 
 ## Connect the phone
 
@@ -19,6 +19,9 @@ Use the OPPO Reno14 5G front camera as a Windows webcam over USB. Choose **Camer
 The Android and Windows previews show the composited picture. The phone fills the keyed area before sending the video, so other desktop apps receive the same background. For an OBS scene that needs the subject as a transparent layer, use the Camera mode and apply OBS's Chroma Key filter to that source.
 
 ## Preview, crop, and screens
+
+- Set **Lens** to **Front** or **Rear** in the Windows app before starting the feed. Stop the feed to switch lenses.
+- In either 1080p30 mode, use **Mirror video** to flip the camera image left to right. Use the **Vivid** slider to increase color saturation and contrast. At 0% Vivid is off. Both controls work live on Android and Windows and apply to the webcam feed and Direct OBS feed. Vivid leaves the green screen replacement background unchanged.
 
 - Set **Frame** on Windows before starting. Choose **Landscape 16:9** for 1920 × 1080, **Portrait 9:16** for 1080 × 1920, or **Square 1:1** for 1080 × 1080 in either 1080p30 mode. Selecting Portrait or Square from the 4K60 mode selects Camera · 1080p30 so the phone can process the framing.
 - **Auto upright** follows the phone’s physical orientation in either 1080p30 mode. Choose **Portrait 9:16** for a vertical output. In Auto upright, Portrait fills the frame with a centered crop when the upright source is wider than the output. **Rotate left** and **Rotate right** turn the image manually in 90° steps. Use **Auto upright** to resume automatic rotation. Manual rotation keeps the frame size and may reveal black margins.

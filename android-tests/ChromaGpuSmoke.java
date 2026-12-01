@@ -103,6 +103,23 @@ public final class ChromaGpuSmoke extends Instrumentation {
             near("zero intensity preserves green", original[0], Color.GREEN);
             near("untreated red foreground", original[3], Color.RED);
 
+            renderer.update(new VideoEffects(true, 0));
+            int[] mirrored = draw(camera, renderer, options(0, 0, 0, null));
+            near("mirror moves the red stripe to the left", mirrored[0], Color.RED);
+            near("mirror moves the shaded stripe to the right", mirrored[3], SHADED);
+
+            renderer.update(new VideoEffects(false, 50));
+            int[] halfVivid = draw(camera, renderer, options(0, 0, 0, null));
+            renderer.update(new VideoEffects(false, 100));
+            int[] fullVivid = draw(camera, renderer, options(0, 0, 0, null));
+            if (greenContrast(halfVivid[1]) <= greenContrast(original[1])
+                    || greenContrast(fullVivid[1]) <= greenContrast(halfVivid[1])) {
+                throw new AssertionError("Vivid strength did not increase saturation progressively");
+            }
+            int[] vividKeyed = draw(camera, renderer, options(56, 0, 0, null));
+            near("vivid leaves the replacement background and keying intact", vividKeyed[1], BACKDROP);
+            renderer.update(VideoEffects.OFF);
+
             int[] gentle = draw(camera, renderer, options(8, 0, 0, null));
             int[] strong = draw(camera, renderer, options(56, 0, 0, null));
             near("keyed green uses backdrop", strong[0], BACKDROP);
@@ -127,6 +144,10 @@ public final class ChromaGpuSmoke extends Instrumentation {
         } finally {
             outputThread.quitSafely();
         }
+    }
+
+    private static int greenContrast(int pixel) {
+        return Color.green(pixel) - Math.min(Color.red(pixel), Color.blue(pixel));
     }
 
     private void verifyFraming(Framing.Shape shape) throws Exception {

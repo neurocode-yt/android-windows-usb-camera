@@ -26,6 +26,7 @@ import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -50,6 +51,11 @@ public final class CameraActivity extends Activity {
     private Button auto;
     private TextView angle;
     private Button reset;
+    private LinearLayout effects;
+    private CheckBox mirror;
+    private TextView vividLabel;
+    private SeekBar vivid;
+    private boolean draggingVivid;
     private Button sleep;
     private Button stop;
     private ChromaPanel chromaPanel;
@@ -91,6 +97,9 @@ public final class CameraActivity extends Activity {
             startForegroundService(target.putExtra("channel", channel)
                     .putExtra("profile", getIntent().getStringExtra("profile"))
                     .putExtra("shape", getIntent().getStringExtra("shape"))
+                    .putExtra("lens", getIntent().getStringExtra("lens"))
+                    .putExtra("mirror", getIntent().getBooleanExtra("mirror", false))
+                    .putExtra("vivid", getIntent().getIntExtra("vivid", 0))
                     .putExtra("framing", getIntent().getIntExtra("framing", Framing.DEFAULT.pack())));
         }
         if (!bound) bound = bindService(target, binding, 0);
@@ -212,6 +221,31 @@ public final class CameraActivity extends Activity {
         cropActions.addView(edit, new LinearLayout.LayoutParams(0, -2, 1));
         cropActions.addView(reset, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(cropActions);
+
+        effects = new LinearLayout(this);
+        effects.setOrientation(LinearLayout.VERTICAL);
+        mirror = new CheckBox(this);
+        mirror.setText("Mirror video");
+        mirror.setTextColor(0xff102538);
+        mirror.setOnClickListener(view -> {
+            if (service != null) service.setMirror(mirror.isChecked());
+        });
+        effects.addView(mirror);
+        vividLabel = label("Vivid · 0%", 14);
+        effects.addView(vividLabel);
+        vivid = new SeekBar(this);
+        vivid.setMax(100);
+        vivid.setContentDescription("Vivid strength");
+        vivid.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                vividLabel.setText("Vivid · " + value + "%");
+                if (fromUser && service != null) service.setVivid(value);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { draggingVivid = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) { draggingVivid = false; }
+        });
+        effects.addView(vivid, new LinearLayout.LayoutParams(-1, dp(36)));
+        controls.addView(effects);
         controls.addView(chromaPanel);
 
         LinearLayout actions = new LinearLayout(this);
@@ -291,6 +325,12 @@ public final class CameraActivity extends Activity {
     private void refreshFraming() {
         boolean square = live && service != null && service.isSquare();
         boolean rotation = live && service != null && service.canFrame();
+        effects.setVisibility(rotation ? View.VISIBLE : View.GONE);
+        if (rotation) {
+            VideoEffects settings = service.effects();
+            mirror.setChecked(settings.mirrored());
+            if (!draggingVivid) vivid.setProgress(settings.vivid());
+        }
         crop.show(framing, rotation && framing.editing() && showPreview.isChecked(), aspect);
         edit.setVisibility(rotation ? View.VISIBLE : View.GONE);
         edit.setEnabled(showPreview.isChecked() || framing.editing());
@@ -303,7 +343,9 @@ public final class CameraActivity extends Activity {
         angle.setText(framing.quarterTurns() * 90 + "°");
     }
 
-    private void rotate(int direction) { setFraming(framing.rotate(direction).auto(false)); }
+    private void rotate(int direction) {
+        if (service != null) setFraming(framing.rotate(direction, service.effects().mirrored()).auto(false));
+    }
 
     private void setFraming(Framing value) {
         if (!live || service == null) return;

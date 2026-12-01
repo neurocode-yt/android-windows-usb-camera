@@ -40,6 +40,8 @@ CONTROL_PTS = (1 << 64) - 1
 FRAMING = 1
 PHONE_SLEEP = 2
 PHONE_PREVIEW = 3
+MIRROR = 4
+VIVID = 5
 US = Fraction(1, 1_000_000)
 HEVC_START_CODE = re.compile(b"\x00\x00\x00?\x01(.)", re.DOTALL)
 OBS_INPUT = "udp://127.0.0.1:48914"
@@ -285,6 +287,12 @@ class PhoneControls:
     def frame(self, value):
         self.pending.put((FRAMING, value.pack()))
 
+    def mirror(self, value):
+        self.pending.put((MIRROR, int(bool(value))))
+
+    def vivid(self, value):
+        self.pending.put((VIVID, max(0, min(100, int(value)))))
+
     def sleep(self):
         self.pending.put((PHONE_SLEEP, 0))
 
@@ -311,7 +319,7 @@ class PhoneControls:
                 return
             if command == PHONE_SLEEP:
                 self.sleep_phone(executable)
-            elif command == FRAMING:
+            elif command in (FRAMING, MIRROR, VIVID):
                 sock.sendall(CONTROL.pack(command, value))
 
     def receive(self, data, executable):
@@ -324,12 +332,18 @@ class PhoneControls:
             self.state_changed("framing", Framing.unpack(value))
         elif command == PHONE_PREVIEW and value in (0, 1):
             self.state_changed("phone_preview", bool(value))
+        elif command == MIRROR and value in (0, 1):
+            self.state_changed("mirror", bool(value))
+        elif command == VIVID and 0 <= value <= 100:
+            self.state_changed("vivid", value)
 
 
 def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls=None, display=None,
-               profile=NATIVE, framing=Framing()):
+               profile=NATIVE, framing=Framing(), lens="front", mirror=False, vivid=0):
     if profile.token == NATIVE.token and profile.shape != "landscape":
         raise CameraError("Choose a 1080p30 mode for crop, portrait, or rotation.")
+    if lens not in ("front", "rear"):
+        raise ValueError("Choose the front or rear camera.")
     packed = replace(framing, editing=False).pack()
     if packed >= 1 << 31:
         packed -= 1 << 32
@@ -343,7 +357,7 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 raise CameraError("Connect one unlocked Android phone over USB and allow USB debugging.")
             installed = adb(executable, "shell", "dumpsys", "package", PACKAGE, required=False)
             version = re.search(r"\bversionCode=(\d+)", installed)
-            if not version or int(version[1]) < 11:
+            if not version or int(version[1]) < 12:
                 notify("Updating the Android camera app…" if version else "Installing the Android camera app…")
                 package = ROOT / "Reno USB Camera.apk"
                 if not package.is_file():
@@ -356,12 +370,13 @@ def run_stream(stopped, notify, test_seconds=None, direct_obs=False, *, controls
                 decoder = open_decoder(virtual.cuda is not None)
                 if test_seconds:
                     notify("Direct CUDA copy is available." if virtual.cuda is not None else "Using system-memory frames.")
-            notify("Opening the front camera…")
+            notify(f"Opening the {lens} camera…")
             token = secrets.token_hex(16)
             port = int(adb(executable, "forward", "tcp:0", f"localabstract:renolink-{token}").splitlines()[-1])
             response = adb(executable, "shell", "am", "start", "-W", "-S", "-n", COMPONENT,
                            "--es", "channel", token, "--es", "profile", profile.token, "--es", "shape", profile.shape,
-                           "--ei", "framing", str(packed))
+                           "--ei", "framing", str(packed), "--es", "lens", lens, "--ez", "mirror",
+                           "true" if mirror else "false", "--ei", "vivid", str(max(0, min(100, int(vivid)))))
             launched = True
             if "Error:" in response or "Exception" in response:
                 raise CameraError(response)

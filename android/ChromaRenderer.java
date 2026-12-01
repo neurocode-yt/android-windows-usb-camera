@@ -53,15 +53,25 @@ final class ChromaRenderer implements AutoCloseable {
             uniform vec2 backgroundScale;
             uniform float hasBackgroundImage;
             uniform vec4 controls;
+            uniform vec2 effects;
 
             vec3 cameraAt(vec2 p) {
                 vec2 topLeft = vec2(p.x, 1.0 - p.y);
                 vec2 point = sourceRect.xy + clamp((topLeft - outputRect.xy) / outputRect.zw, 0.0, 1.0) * sourceRect.zw;
+                if (effects.x > 0.5) point.x = 1.0 - point.x;
                 if (rotation == 1) point = vec2(point.y, 1.0 - point.x);
                 else if (rotation == 2) point = 1.0 - point;
                 else if (rotation == 3) point = vec2(1.0 - point.y, point.x);
                 vec2 sampleUv = (cameraMatrix * vec4(point.x, 1.0 - point.y, 0.0, 1.0)).xy;
                 return texture2D(cameraImage, sampleUv).rgb;
+            }
+            vec3 vividColor(vec3 color) {
+                if (effects.y <= 0.0) return color;
+                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                float spread = max(max(color.r, color.g), color.b) - min(min(color.r, color.g), color.b);
+                float saturation = 1.0 + effects.y * mix(0.44, 0.22, spread);
+                vec3 saturated = mix(vec3(luma), color, saturation);
+                return clamp(0.5 + (saturated - 0.5) * (1.0 + 0.12 * effects.y), 0.0, 1.0);
             }
             vec2 chroma(vec3 c) {
                 return vec2(dot(c, vec3(-0.169, -0.331, 0.5)), dot(c, vec3(0.5, -0.419, -0.081)));
@@ -81,7 +91,7 @@ final class ChromaRenderer implements AutoCloseable {
                 }
                 vec3 foreground = cameraAt(uv);
                 if (controls.x < 0.5 || controls.y <= 0.0) {
-                    gl_FragColor = vec4(foreground, 1.0);
+                    gl_FragColor = vec4(vividColor(foreground), 1.0);
                     return;
                 }
                 vec2 key = chroma(keyColor);
@@ -112,7 +122,7 @@ final class ChromaRenderer implements AutoCloseable {
                     vec4 photo = texture2D(backgroundImage, photoUv);
                     backdrop = photo.rgb + (1.0 - photo.a) * backdrop;
                 }
-                gl_FragColor = vec4(mix(backdrop, foreground, alpha), 1.0);
+                gl_FragColor = vec4(mix(backdrop, vividColor(foreground), alpha), 1.0);
             }
             """;
 
@@ -130,6 +140,7 @@ final class ChromaRenderer implements AutoCloseable {
     private final float[] sensorTransform = new float[16];
     private final FloatBuffer quad = ByteBuffer.allocateDirect(8 * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private volatile ChromaSettings settings;
+    private volatile VideoEffects effects = VideoEffects.OFF;
     private volatile Framing framing;
     private Handler handler;
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
@@ -147,7 +158,9 @@ final class ChromaRenderer implements AutoCloseable {
     private int backgroundScaleLocation;
     private int hasImageLocation;
     private int controlsLocation;
+    private int effectsLocation;
     private ChromaSettings applied;
+    private VideoEffects appliedEffects;
     private Framing positioned;
     private Bitmap uploadedImage;
     private int producerTurns = -1;
@@ -186,6 +199,8 @@ final class ChromaRenderer implements AutoCloseable {
 
     void update(Framing value) { framing = value; }
 
+    void update(VideoEffects value) { effects = value; }
+
     void onCameraOrientation(IntConsumer callback) { orientationChanged = callback; }
 
     private void setup() {
@@ -220,6 +235,7 @@ final class ChromaRenderer implements AutoCloseable {
         backgroundScaleLocation = uniform("backgroundScale");
         hasImageLocation = uniform("hasBackgroundImage");
         controlsLocation = uniform("controls");
+        effectsLocation = uniform("effects");
         GLES20.glUniform2f(uniform("pixel"), 1f / width, 1f / height);
         GLES20.glUniform1i(uniform("cameraImage"), 0);
         GLES20.glUniform1i(uniform("backgroundImage"), 1);
@@ -266,6 +282,11 @@ final class ChromaRenderer implements AutoCloseable {
             if (value != applied) {
                 apply(value);
                 applied = value;
+            }
+            VideoEffects current = effects;
+            if (current != appliedEffects) {
+                GLES20.glUniform2f(effectsLocation, current.mirrored() ? 1 : 0, current.vivid() / 100f);
+                appliedEffects = current;
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
             require(EGLExt.eglPresentationTimeANDROID(display, surface, cameraTexture.getTimestamp())

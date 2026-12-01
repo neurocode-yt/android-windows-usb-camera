@@ -18,8 +18,8 @@ def run_window():
 
     window = tk.Tk()
     window.title("Reno USB Camera")
-    window.geometry("655x660")
-    window.minsize(595, 635)
+    window.geometry("655x690")
+    window.minsize(595, 665)
     window.configure(background="#eef1f5")
     content = tk.Frame(window, bg="#eef1f5", padx=26, pady=23)
     content.pack(fill="both", expand=True)
@@ -44,6 +44,10 @@ def run_window():
     shape = tk.StringVar(value=next(iter(shapes)))
     shape_picker = ttk.Combobox(capture_row, textvariable=shape, state="readonly", width=16, values=tuple(shapes))
     shape_picker.pack(side="left")
+    tk.Label(capture_row, text="Lens", font=("Segoe UI", 10), fg="#102538", bg="#eef1f5").pack(side="left", padx=(12, 8))
+    lens = tk.StringVar(value="Front")
+    lens_picker = ttk.Combobox(capture_row, textvariable=lens, state="readonly", width=7, values=("Front", "Rear"))
+    lens_picker.pack(side="left")
     row = tk.Frame(content, bg="#eef1f5")
     row.pack(anchor="w", pady=(8, 8))
     output = tk.StringVar(value="Windows webcam")
@@ -77,6 +81,16 @@ def run_window():
     reset_crop = ttk.Button(crop_row, text="Reset square",
                             command=lambda: set_framing(replace(framing, x=.5, y=.5, size=1) if framing.editing
                                                         else replace(framing, cropped=False)))
+    effects_row = tk.Frame(content, bg="#eef1f5")
+    effects_row.pack(fill="x", pady=(0, 7))
+    mirrored = tk.BooleanVar(value=False)
+    mirror_box = ttk.Checkbutton(effects_row, text="Mirror video", variable=mirrored, command=lambda: change_mirror())
+    mirror_box.pack(side="left", padx=(0, 15))
+    vivid = tk.DoubleVar(value=0)
+    vivid_text = tk.StringVar(value="Vivid · 0%")
+    ttk.Label(effects_row, textvariable=vivid_text, width=14, background="#eef1f5").pack(side="left")
+    vivid_scale = ttk.Scale(effects_row, from_=0, to=100, variable=vivid, command=lambda value: change_vivid(value))
+    vivid_scale.pack(side="left", fill="x", expand=True)
     screen_controls = tk.Frame(content, bg="#eef1f5")
     screen_controls.pack(fill="x", pady=(1, 7))
 
@@ -86,6 +100,7 @@ def run_window():
     closing = False
     failed = False
     live = False
+    dragging_vivid = False
     framing = Framing(automatic=True)
 
     def selected_profile():
@@ -119,6 +134,8 @@ def run_window():
         for button in (turn_left, turn_right):
             button.config(state="normal" if can_turn else "disabled")
         auto.config(state="normal" if can_turn and adjustable and not framing.automatic else "disabled")
+        for widget in (mirror_box, vivid_scale):
+            widget.config(state="normal" if can_turn and adjustable else "disabled")
         if adjustable:
             if not edit_crop.winfo_manager():
                 edit_crop.pack(side="left", padx=(0, 8))
@@ -145,7 +162,23 @@ def run_window():
         if capture_mode.get() == native_mode:
             capture_mode.set(framed_mode)
             change_profile(None)
-        set_framing(replace(framing.rotate(direction), automatic=False))
+        set_framing(replace(framing.rotate(direction, mirrored.get()), automatic=False))
+
+    def change_mirror():
+        if live and controls:
+            controls.mirror(mirrored.get())
+        else:
+            set_framing(replace(framing, x=1 - framing.x))
+
+    def mark_vivid_drag(value):
+        nonlocal dragging_vivid
+        dragging_vivid = value
+
+    def change_vivid(value):
+        strength = round(float(value))
+        vivid_text.set(f"Vivid · {strength}%")
+        if live and controls:
+            controls.vivid(strength)
 
     def turn_off_pc():
         def sleep():
@@ -157,10 +190,11 @@ def run_window():
         status.set("Turning off the PC screen. Move the mouse or press a key to wake it.")
         window.after(850, sleep)
 
-    def worker(direct_obs, phone_controls, profile, initial):
+    def worker(direct_obs, phone_controls, profile, initial, selected_lens, initial_mirror, initial_vivid):
         try:
             run_stream(stop, lambda message: events.put(("status", message)), direct_obs=direct_obs,
-                       controls=phone_controls, display=display, profile=profile, framing=initial)
+                       controls=phone_controls, display=display, profile=profile, framing=initial,
+                       lens=selected_lens, mirror=initial_mirror, vivid=initial_vivid)
         except Stopped:
             pass
         except (CameraError, CudaError, OSError, ValueError, subprocess.SubprocessError, av.FFmpegError) as error:
@@ -181,10 +215,12 @@ def run_window():
         outputs.config(state="disabled")
         capture_picker.config(state="disabled")
         shape_picker.config(state="disabled")
+        lens_picker.config(state="disabled")
         display.error = None
         display.next_frame = 0.0
         controls = PhoneControls(lambda kind, value: events.put((kind, value)))
-        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls, selected_profile(), framing))
+        job = threading.Thread(target=worker, args=(output.get() == "Direct OBS feed", controls, selected_profile(),
+                                                   framing, lens.get().lower(), mirrored.get(), round(vivid.get())))
         job.start()
         refresh_preview()
 
@@ -217,6 +253,11 @@ def run_window():
                 if capture_mode.get() != native_mode:
                     framing = message
                 set_live(True)
+            elif kind == "mirror" and live and capture_mode.get() != native_mode:
+                mirrored.set(message)
+            elif kind == "vivid" and live and capture_mode.get() != native_mode and not dragging_vivid:
+                vivid.set(message)
+                vivid_text.set(f"Vivid · {message}%")
             elif kind == "done":
                 job = None
                 framing = replace(framing, editing=False)
@@ -228,6 +269,7 @@ def run_window():
                 outputs.config(state="readonly")
                 capture_picker.config(state="readonly")
                 shape_picker.config(state="readonly")
+                lens_picker.config(state="readonly")
                 set_live(False)
                 refresh_preview()
                 if not failed:
@@ -267,7 +309,7 @@ def run_window():
         if profiles[capture_mode.get()] == GREEN_SCREEN:
             hint.set(hint.get() + " Adjust the key and edges on the phone.")
         elif capture_mode.get() == native_mode:
-            hint.set(hint.get() + " Choose a 1080p30 mode for crop or rotation.")
+            hint.set(hint.get() + " Choose a 1080p30 mode for framing and effects.")
         if framing.editing:
             hint.set("Drag inside the square to move it or drag a corner to resize. Apply crop to finish.")
 
@@ -276,13 +318,13 @@ def run_window():
             shape.set(next(iter(shapes)))
         profile = selected_profile()
         width, height = profile.size
-        profile_info.set(f"Front camera · {width} × {height} · {profile.fps} fps target")
-        preview_height = (min(420, max(display.HEIGHT, window.winfo_screenheight() - 460))
+        profile_info.set(f"{lens.get()} camera · {width} × {height} · {profile.fps} fps target")
+        preview_height = (min(420, max(display.HEIGHT, window.winfo_screenheight() - 490))
                           if profile.shape == "portrait" else display.HEIGHT)
         if display.max_height != preview_height:
             display.max_height = preview_height
             viewport.configure(height=preview_height + 8)
-            window.geometry(f"{max(window.winfo_width(), 595)}x{660 + preview_height - display.HEIGHT}")
+            window.geometry(f"{max(window.winfo_width(), 595)}x{690 + preview_height - display.HEIGHT}")
         refresh_framing()
 
     def change_shape(event):
@@ -295,6 +337,9 @@ def run_window():
     outputs.bind("<<ComboboxSelected>>", change_output)
     capture_picker.bind("<<ComboboxSelected>>", change_profile)
     shape_picker.bind("<<ComboboxSelected>>", change_shape)
+    lens_picker.bind("<<ComboboxSelected>>", change_profile)
+    vivid_scale.bind("<ButtonPress-1>", lambda event: mark_vivid_drag(True), add=True)
+    vivid_scale.bind("<ButtonRelease-1>", lambda event: mark_vivid_drag(False), add=True)
     tk.Checkbutton(screen_controls, text="Show PC preview", variable=show_preview, command=refresh_preview,
                    background="#eef1f5", activebackground="#eef1f5").pack(side="left", padx=(0, 10))
     phone_screen = ttk.Button(screen_controls, text="Phone screen off", state="disabled",

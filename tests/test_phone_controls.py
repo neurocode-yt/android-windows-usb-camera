@@ -2,10 +2,25 @@ import unittest
 from unittest.mock import Mock
 
 from framing import Framing
-from reno_camera import CONTROL, FRAMING, PHONE_PREVIEW, PHONE_SLEEP, PhoneControls
+from reno_camera import CONTROL, FRAMING, MIRROR, PHONE_PREVIEW, PHONE_SLEEP, VIVID, PhoneControls
 
 
 class PhoneControlsTests(unittest.TestCase):
+    def test_mirror_and_vivid_round_trip_without_affecting_framing(self):
+        changed = Mock()
+        controls = PhoneControls(changed)
+        socket = Mock()
+        controls.mirror(True)
+        controls.vivid(58)
+        controls.vivid(120)
+        controls.send_pending(socket, "adb.exe")
+        expected = [(MIRROR, 1), (VIVID, 58), (VIVID, 100)]
+        self.assertEqual([CONTROL.unpack(call.args[0]) for call in socket.sendall.call_args_list], expected)
+        for command, value in expected + [(MIRROR, 2), (VIVID, 101)]:
+            controls.receive(CONTROL.pack(command, value), "adb.exe")
+        self.assertEqual([call.args for call in changed.call_args_list],
+                         [("mirror", True), ("vivid", 58), ("vivid", 100)])
+
     def test_outbound_framing_and_sleep_use_their_respective_channels(self):
         controls = PhoneControls(Mock())
         controls.sleep_phone = Mock()
