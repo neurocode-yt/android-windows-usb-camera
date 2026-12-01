@@ -14,6 +14,7 @@ import android.opengl.GLES20;
 import android.opengl.GLUtils;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.util.Log;
 import android.view.Surface;
 
 import java.nio.ByteBuffer;
@@ -21,6 +22,7 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /** Draws the camera into the hardware encoder without moving its pixels through the CPU. */
 final class ChromaRenderer implements AutoCloseable {
@@ -125,6 +127,7 @@ final class ChromaRenderer implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final int[] textures = new int[2];
     private final float[] transform = new float[16];
+    private final float[] sensorTransform = new float[16];
     private final FloatBuffer quad = ByteBuffer.allocateDirect(8 * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private volatile ChromaSettings settings;
     private volatile Framing framing;
@@ -147,6 +150,8 @@ final class ChromaRenderer implements AutoCloseable {
     private ChromaSettings applied;
     private Framing positioned;
     private Bitmap uploadedImage;
+    private int producerTurns = -1;
+    private IntConsumer orientationChanged;
 
     ChromaRenderer(Surface output, int width, int height, int sourceWidth, int sourceHeight, Framing.Shape shape,
                    ChromaSettings settings, Framing framing, Consumer<String> failed) {
@@ -180,6 +185,8 @@ final class ChromaRenderer implements AutoCloseable {
     void update(ChromaSettings value) { settings = value; }
 
     void update(Framing value) { framing = value; }
+
+    void onCameraOrientation(IntConsumer callback) { orientationChanged = callback; }
 
     private void setup() {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
@@ -242,7 +249,14 @@ final class ChromaRenderer implements AutoCloseable {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             cameraTexture.updateTexImage();
             cameraTexture.getTransformMatrix(transform);
-            GLES20.glUniformMatrix4fv(matrixLocation, 1, false, transform, 0);
+            sensorCoordinates(transform, sensorTransform);
+            int orientation = naturalTurns(transform);
+            if (orientation != producerTurns) {
+                producerTurns = orientation;
+                Log.i("RenoUsbCamera", "Camera texture orientation: " + orientation * 90 + "°");
+                if (orientationChanged != null) orientationChanged.accept(orientation);
+            }
+            GLES20.glUniformMatrix4fv(matrixLocation, 1, false, sensorTransform, 0);
             Framing next = framing;
             if (next != positioned) {
                 position(next);
@@ -259,6 +273,25 @@ final class ChromaRenderer implements AutoCloseable {
         } catch (RuntimeException error) {
             fail(error);
         }
+    }
+
+    // SurfaceTexture includes the producer's rotation and mirroring. Keep the crop in
+    // buffer coordinates and the GL/image vertical flip. Framing then rotates the sensor once.
+    static void sensorCoordinates(float[] texture, float[] result) {
+        float xx = texture[0], xy = texture[4];
+        float yx = texture[1], yy = texture[5];
+        result[0] = Math.abs(xx) + Math.abs(xy);
+        result[5] = -(Math.abs(yx) + Math.abs(yy));
+        result[10] = 1;
+        result[12] = texture[12] + Math.min(0, xx) + Math.min(0, xy);
+        result[13] = texture[13] + Math.max(0, yx) + Math.max(0, yy);
+        result[15] = 1;
+    }
+
+    // The input's vertical axis is unaffected by the producer's horizontal mirror.
+    static int naturalTurns(float[] texture) {
+        if (Math.abs(texture[4]) > Math.abs(texture[5])) return texture[4] < 0 ? 1 : 3;
+        return texture[5] < 0 ? 0 : 2;
     }
 
     private void position(Framing value) {

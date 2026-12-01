@@ -72,6 +72,7 @@ public final class CameraStreamService extends Service {
     private CameraDevice camera;
     private boolean supportsUnrotatedCapture;
     private int sensorAngle = 270;
+    private int producerAngle = -1;
     private int deviceAngle;
     private OrientationEventListener orientationListener;
     private CameraCaptureSession session;
@@ -394,6 +395,13 @@ public final class CameraStreamService extends Service {
             renderer = new ChromaRenderer(encoderSurface, width, height, profile.width, profile.height, shape,
                     profile.chroma ? chroma : ChromaSettings.DEFAULT.disabled(), framing,
                     reason -> handler.post(() -> close(reason)));
+            renderer.onCameraOrientation(turns -> handler.post(() -> {
+                int expectedTurns = Math.floorMod(-sensorAngle, 360) / 90;
+                if (turns != 0 && turns % 2 == expectedTurns % 2) {
+                    producerAngle = turns * 90;
+                    if (framing.automatic() && !framing.editing()) applyFraming(framing);
+                }
+            }));
         }
     }
 
@@ -447,8 +455,9 @@ public final class CameraStreamService extends Service {
     }
 
     private Framing upright(Framing value) {
+        int natural = producerAngle >= 0 ? producerAngle : -sensorAngle;
         return value.automatic() && !value.editing()
-                ? value.atAngle(Math.floorMod(-sensorAngle - deviceAngle, 360) / 90) : value;
+                ? value.atAngle(Math.floorMod(natural - deviceAngle, 360) / 90) : value;
     }
 
     private void control(int command, int value) {
